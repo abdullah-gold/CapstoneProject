@@ -1,0 +1,70 @@
+"""Run with:  uvicorn app.main:create_app --factory --port 8000"""
+
+from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+
+from . import community, db
+from .config import Settings
+from .errors import ApiError
+from .ratelimit import RateLimiter
+from .routes import router
+
+PUBLIC_CACHE = ("/v1/markets/", "/v1/news/", "/v1/trading/orderbook/")
+
+
+def create_app(settings: Settings | None = None) -> FastAPI:
+    settings = settings or Settings.from_env()
+    settings.validate()
+
+    app = FastAPI(
+        title="CryptoVerse API",
+        docs_url=None if settings.production else "/docs",
+        redoc_url=None,
+        openapi_url=None if settings.production else "/openapi.json",
+    )
+    app.state.settings = settings
+    app.state.limiter = RateLimiter()
+
+    db.init(settings.database_path)
+    if settings.seed_demo_content:
+        conn = db.connect(settings.database_path)
+        try:
+            community.seed(conn)
+        finally:
+            conn.close()
+
+    if settings.cors_origins:
+        app.add_middleware(
+            CORSMiddleware,
+            allow_origins=list(settings.cors_origins),
+            allow_methods=["GET", "POST", "PUT", "DELETE"],
+            allow_headers=["Authorization", "Content-Type"],
+        )
+
+    @app.exception_handler(ApiError)
+    async def api_error(_: Request, exc: ApiError):
+        return JSONResponse({"detail": exc.detail}, status_code=exc.status)
+
+    @app.exception_handler(RequestValidationError)
+    async def validation_error(_: Request, exc: RequestValidationError):
+        first = exc.errors()[0] if exc.errors() else {}
+        where = ".".join(str(p) for p in first.get("loc", ()) if p not in ("body", "query", "path"))
+        detail = f"{where}: {first.get('msg', 'invalid input')}" if where else str(first.get("msg", "Invalid input."))
+        return JSONResponse({"detail": detail}, status_code=422)
+
+    @app.middleware("http")
+    async def security_headers(request: Request, call_next):
+        response = await call_next(request)
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        public = request.method == "GET" and request.url.path.startswith(PUBLIC_CACHE)
+        response.headers["Cache-Control"] = "public, max-age=15" if public else "no-store"
+        return response
+
+    @app.get("/health")
+    def health():
+        return {"status": "ok", "dataSource": settings.data_source, "env": settings.env}
+
+    app.include_router(router)
+    return app

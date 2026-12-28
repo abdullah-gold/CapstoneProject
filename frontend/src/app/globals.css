@@ -1,0 +1,89 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+/* Design tokens. Values come from the CryptoVerse mockup. Light is the default. */
+:root {
+  --background: #ffffff;
+  --surface: #eef0f3;
+  --foreground: #0a0b0d;
+  --muted: #5b616e;
+  --border: #dfe2e8;
+  --primary: #0052ff;
+  --primary-foreground: #ffffff;
+  --inverse: #0a0b0d;
+  --inverse-foreground: #ffffff;
+  --up: #0a7d4b;
+  --down: #cf202f;
+  --accent: #ffc400;
+  --panel: #0a0b0d;
+  --panel-foreground: #f2f4f7;
+  --panel-muted: #9aa1ad;
+  --panel-up: #2bd67b;
+  --panel-down: #ff6b6b;
+}
+
+.dark {
+  --background: #0a0b0d;
+  --surface: #14171c;
+  --foreground: #f2f4f7;
+  --muted: #9aa1ad;
+  --border: #2a2e36;
+  --primary: #5b92ff;
+  --primary-foreground: #0a0b0d;
+  --inverse: #f2f4f7;
+  --inverse-foreground: #0a0b0d;
+  --up: #2bd67b;
+  --down: #ff6b6b;
+  --panel: #1b1f26;
+}
+
+@theme inline {
+  --color-background: var(--background);
+  --color-surface: var(--surface);
+  --color-foreground: var(--foreground);
+  --color-muted: var(--muted);
+  --color-border: var(--border);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-inverse: var(--inverse);
+  --color-inverse-foreground: var(--inverse-foreground);
+  --color-up: var(--up);
+  --color-down: var(--down);
+  --color-accent: var(--accent);
+  --color-panel: var(--panel);
+  --color-panel-foreground: var(--panel-foreground);
+  --color-panel-muted: var(--panel-muted);
+  --color-panel-up: var(--panel-up);
+  --color-panel-down: var(--panel-down);
+  --font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --radius-card: 1.25rem;
+}
+
+html {
+  color-scheme: light;
+  scroll-behavior: smooth;
+}
+
+html.dark {
+  color-scheme: dark;
+}
+
+body {
+  background: var(--background);
+  color: var(--foreground);
+  font-family: var(--font-sans);
+  line-height: 1.5;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}
