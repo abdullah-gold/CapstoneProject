@@ -65,6 +65,10 @@ name = "cryptoverse-research"
 version = "0.1.0"
 source = { editable = "." }
 dependencies = [
+    { name = "duckdb" },
+    { name = "numpy" },
+    { name = "pandas" },
+    { name = "pyarrow" },
     { name = "pydantic" },
     { name = "python-dotenv" },
     { name = "pyyaml" },
@@ -74,12 +78,6 @@ dependencies = [
 api = [
     { name = "fastapi" },
     { name = "uvicorn", extra = ["standard"] },
-]
-data = [
-    { name = "duckdb" },
-    { name = "numpy" },
-    { name = "pandas" },
-    { name = "pyarrow" },
 ]
 dev = [
     { name = "pytest" },
@@ -97,11 +95,11 @@ ml = [
 
 [package.metadata]
 requires-dist = [
-    { name = "duckdb", marker = "extra == 'data'", specifier = ">=1.1,<2" },
+    { name = "duckdb", specifier = ">=1.1,<2" },
     { name = "fastapi", marker = "extra == 'api'", specifier = ">=0.115,<1" },
-    { name = "numpy", marker = "extra == 'data'", specifier = ">=2.0,<3" },
-    { name = "pandas", marker = "extra == 'data'", specifier = ">=2.2,<3" },
-    { name = "pyarrow", marker = "extra == 'data'", specifier = ">=17,<21" },
+    { name = "numpy", specifier = ">=2.0,<3" },
+    { name = "pandas", specifier = ">=2.2,<3" },
+    { name = "pyarrow", specifier = ">=17,<21" },
     { name = "pydantic", specifier = ">=2.9,<3" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=8.3,<9" },
     { name = "python-dotenv", specifier = ">=1.0,<2" },
@@ -114,7 +112,7 @@ requires-dist = [
     { name = "uvicorn", extras = ["standard"], marker = "extra == 'api'", specifier = ">=0.30,<1" },
     { name = "xgboost", marker = "extra == 'ml'", specifier = ">=2.1,<4" },
 ]
-provides-extras = ["data", "ml", "dl", "api", "dev"]
+provides-extras = ["ml", "dl", "api", "dev"]
 
 [[package]]
 name = "cuda-bindings"

@@ -10,11 +10,14 @@ forecasts over (A) market data only and (B) market data plus plain average
 sentiment? Correctness, reproducibility and zero data leakage matter more than
 features or speed. No results are claimed yet.
 
-## Status: Phase 0 complete
+## Status: Phase 1 complete
 
-Phase 0 contains the repository scaffold, configuration, data schemas and tests.
-Ingestion, filtering, models, evaluation and the read-only API are implemented
-in later phases (see `docs/decisions.md`).
+Phase 0 delivered the scaffold, configuration, data schemas and tests. Phase 1
+adds Binance hourly OHLCV ingestion (resumable, idempotent, retries with
+backoff) and market features (lags, volatility, RSI, MACD, volume change,
+calendar encodings and next-bar targets). Filtering, sentiment, stream features,
+models, evaluation and the read-only API remain for later phases (see
+`docs/decisions.md`).
 
 ```text
 research/
@@ -23,7 +26,9 @@ research/
   docs/     schemas.md, decisions.md, data_dictionary.md
   src/cryptoverse/
     schemas.py, config.py, cli.py
-    ingest/ filtering/ sentiment/ regime/ features/ models/ evaluation/ api/ utils/
+    ingest/     binance.py, storage.py
+    features/   market_features.py
+    filtering/ sentiment/ regime/ models/ evaluation/ api/ utils/
   tests/    notebooks/  Makefile  pyproject.toml
 ```
 
@@ -39,10 +44,29 @@ make test
 make lint
 ```
 
-Phase 0 only needs the default dependencies plus `dev`. Add extras as later
-phases need them: `uv sync --extra dev --extra data` (pandas, DuckDB, Parquet),
-`--extra ml` (scikit-learn, XGBoost, statsmodels), `--extra dl` (PyTorch,
-transformers), `--extra api` (FastAPI).
+The default dependencies include pandas, NumPy, DuckDB and PyArrow for Phase 1.
+Add extras as later phases need them: `--extra ml` (scikit-learn, XGBoost,
+statsmodels), `--extra dl` (PyTorch, transformers), `--extra api` (FastAPI).
+
+## Quick start (Phase 1)
+
+Fetch one month of BTC hourly spot bars from Binance's public REST endpoint and
+build the market feature table:
+
+```bash
+make ingest ARGS="--coin BTC --start 2026-12-01T00:00:00Z --end 2027-01-01T00:00:00Z"
+make features ARGS="--coin BTC"
+```
+
+`--start` is inclusive and `--end` is exclusive; both must be timezone-aware
+UTC. Without dates, ingestion defaults to the configured history window ending
+at the current UTC hour. `make ingest` prints per-coin counts and is safe to
+rerun: existing raw klines are not duplicated or rewritten. Raw files land in
+`data/raw/binance/<coin>/<YYYY-MM-DD>.jsonl` and the feature table in
+`data/processed/market_features.parquet`.
+
+The features stage currently writes only the market (setting A) subset. Stream
+features and settings B/C are added in Phase 3.
 
 ## Configuration
 
@@ -74,16 +98,17 @@ make test        # pytest
 make lint        # ruff check src tests
 make setup       # uv sync --extra dev
 make ingest      # Phase 1: Binance hourly OHLCV ingestion
+make features    # Phase 1: market features; Phase 3 adds stream features
 make filter      # Phase 2: hard filter, duplicate clustering, bot model
 make sentiment   # Phase 2: FinBERT and credibility weights
-make features    # Phase 3: stream features, influencer signal, regimes, settings A/B/C
 make train       # Phase 4-5: models
 make eval        # Phase 4-5: walk-forward metrics, backtest, DM test, ablations
 make report      # Phase 5: report outputs
 ```
 
-The stage targets call `python -m cryptoverse.cli <stage>` and currently report
-that the stage is not implemented yet.
+The stage targets call `python -m cryptoverse.cli <stage> --config
+config/config.yaml $(ARGS)`. Stages not reached yet (`filter`, `sentiment`,
+`train`, `eval`, `report`) currently report that they are not implemented.
 
 ## Compliance and data handling
 

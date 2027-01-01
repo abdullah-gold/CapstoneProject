@@ -42,8 +42,21 @@ class DataConfig(ConfigModel):
 
 class BinanceSourceConfig(ConfigModel):
     enabled: bool = True
-    market: str = "spot"
+    market: Literal["spot"] = "spot"
     quote_asset: str = "USDT"
+    base_url: str = "https://api.binance.com"
+    page_limit: int = Field(default=1000, ge=1, le=1000)
+    request_timeout_seconds: PositiveInt = 30
+    max_retries: int = Field(default=5, ge=0)
+    backoff_base_seconds: float = Field(default=0.5, gt=0)
+    backoff_max_seconds: float = Field(default=30.0, gt=0)
+
+    @field_validator("quote_asset")
+    @classmethod
+    def quote_asset_is_uppercase(cls, value: str) -> str:
+        if value != value.upper():
+            raise ValueError("quote_asset must be uppercase (for example USDT)")
+        return value
 
 
 class NewsSourceConfig(ConfigModel):

@@ -21,11 +21,32 @@ reason in `docs/decisions.md`.
 
 | Dataset | Format | Location | Notes |
 | --- | --- | --- | --- |
+| `raw_klines` | JSONL | `data/raw/binance/<coin>/<YYYY-MM-DD>.jsonl` | Append-only; daily file by UTC open time |
+| `market_features` | Parquet | `data/processed/market_features.parquet` | Phase 1 subset of `hourly_features` |
 | `raw_posts` | JSONL | `data/raw/<source>/<YYYY-MM-DD>.jsonl` | Append-only, never edited |
 | `filtered_posts` | Parquet | `data/processed/filtered_posts.parquet` | One row per raw post |
 | `scored_posts` | Parquet | `data/processed/scored_posts.parquet` | One row per raw post |
 | `hourly_features` | Parquet | `data/processed/hourly_features.parquet` | One row per coin and hour |
 | `predictions` | Parquet | `data/results/predictions.parquet` | One row per prediction |
+
+## raw_klines
+
+One JSON object per line, appended to the file for the UTC day of the kline
+`open_time`. The raw Binance 12-element kline array is stored verbatim as
+`kline`; metadata is kept beside it for traceability.
+
+| Field | Type | Definition |
+| --- | --- | --- |
+| `source` | string | Always `binance` |
+| `symbol` | string | Trading pair, e.g. `BTCUSDT` |
+| `interval` | string | Binance interval, e.g. `1h` |
+| `collected_at_utc` | datetime (UTC) | When the record was fetched |
+| `kline` | array | Raw Binance kline: `[open_time_ms, open, high, low, close, volume, close_time_ms, quote_volume, trades, taker_base, taker_quote, ignore]` |
+
+Ingestion skips a kline when its `(symbol, interval, open_time)` is already
+present in the target daily file, so reruns are idempotent and existing bytes
+are never rewritten. Rows are read back sorted by `open_time` before feature
+computation.
 
 ## raw_posts
 
@@ -97,6 +118,14 @@ One row per coin and hour. Market features are setting A; `S_plain_*` is
 setting B; weighted stream features, influencer signal, regime and interactions
 are setting C.
 
+Phase 1 writes the market subset to `market_features.parquet`: keys, OHLCV,
+the six `return_lag_*` columns, volatility, RSI, MACD, volume change, calendar
+encodings, `target_return` and `target_direction`. The output is computed on a
+continuous hourly grid; warm-up rows (the first 33 bars for default settings)
+and rows at missing bars are dropped. `target_return` (and therefore
+`target_direction`) is null when the next bar is unavailable, including the
+latest bar. No price or volume gaps are filled with invented values.
+
 | Group | Fields |
 | --- | --- |
 | Keys | `timestamp_utc`, `coin` |
@@ -133,7 +162,8 @@ present. Targets are null for the last bar (no next bar yet).
 
 ## Leakage contract
 
-These rules are enforced by tests from Phase 3 onward:
+These rules are enforced by tests from Phase 1 for market features and from
+Phase 3 for stream features:
 
 1. Features at bar `t` never use data with timestamp >= `t + 1h`.
 2. Scalers, thresholds, regime cut-offs, `beta_j`, ARIMA orders and bot-model

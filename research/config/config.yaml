@@ -26,6 +26,12 @@ sources:
     enabled: true
     market: spot
     quote_asset: USDT
+    base_url: https://api.binance.com
+    page_limit: 1000
+    request_timeout_seconds: 30
+    max_retries: 5
+    backoff_base_seconds: 0.5
+    backoff_max_seconds: 30.0
   news:
     enabled: true # RSS feeds and trust tiers live in config/source_trust.yaml
   reddit:

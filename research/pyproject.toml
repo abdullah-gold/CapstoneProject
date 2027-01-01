@@ -12,15 +12,13 @@ dependencies = [
   "pydantic>=2.9,<3",
   "pyyaml>=6.0,<7",
   "python-dotenv>=1.0,<2",
-]
-
-[project.optional-dependencies]
-data = [
   "pandas>=2.2,<3",
   "numpy>=2.0,<3",
   "duckdb>=1.1,<2",
   "pyarrow>=17,<21",
 ]
+
+[project.optional-dependencies]
 ml = [
   "scikit-learn>=1.5,<2",
   "xgboost>=2.1,<4",

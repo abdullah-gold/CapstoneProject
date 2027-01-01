@@ -19,6 +19,10 @@ def test_shipped_config_loads_with_master_prompt_defaults() -> None:
     assert cfg.data.coins == ["BTC", "ETH", "SOL"]
     assert cfg.data.frequency == "1h"
     assert cfg.data.history_months == 12
+    assert cfg.sources.binance.enabled is True
+    assert cfg.sources.binance.base_url == "https://api.binance.com"
+    assert cfg.sources.binance.page_limit == 1000
+    assert cfg.sources.influencer.enabled is False
     assert cfg.filtering.tau_age_days == 7
     assert cfg.filtering.tau_followers == 10
     assert cfg.filtering.tau_karma == 10
@@ -32,6 +36,7 @@ def test_shipped_config_loads_with_master_prompt_defaults() -> None:
     assert cfg.regime.vol_window_hours == 24
     assert cfg.regime.high_vol_percentile == 0.80
     assert cfg.features.sequence_length == 24
+    assert cfg.features.return_lags_hours == [1, 2, 3, 6, 12, 24]
     assert cfg.walk_forward.train_min_share == 0.60
     assert cfg.walk_forward.test_window_days == 30
     assert cfg.walk_forward.embargo_bars == 1
@@ -80,6 +85,21 @@ def test_config_rejects_lowercase_coin_and_invalid_frequency(tmp_path: Path) -> 
     path = tmp_path / "config.yaml"
     path.write_text(yaml.safe_dump(data), encoding="utf-8")
 
+    with pytest.raises(ValidationError):
+        load_config(path)
+
+
+def test_config_rejects_non_spot_binance_market_and_lowercase_quote(tmp_path: Path) -> None:
+    data = yaml.safe_load((ROOT / "config/config.yaml").read_text(encoding="utf-8"))
+    data["sources"]["binance"]["market"] = "futures"
+    path = tmp_path / "config.yaml"
+    path.write_text(yaml.safe_dump(data), encoding="utf-8")
+    with pytest.raises(ValidationError):
+        load_config(path)
+
+    data = yaml.safe_load((ROOT / "config/config.yaml").read_text(encoding="utf-8"))
+    data["sources"]["binance"]["quote_asset"] = "usdt"
+    path.write_text(yaml.safe_dump(data), encoding="utf-8")
     with pytest.raises(ValidationError):
         load_config(path)
 

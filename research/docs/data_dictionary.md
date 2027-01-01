@@ -10,20 +10,29 @@ datasets. File formats and validation constraints are in `docs/schemas.md`.
   `target_return = r(t + 1)`.
 - `target_direction = 1` if `target_return > 0`, else `0`.
 - Bar `t` features only use posts and prices with timestamp before `t + 1h`.
+  This includes the bar starting at `t`, whose close is known at `t + 1h`.
+- Bars are first placed on a continuous `1h` (or configured) grid; lags and
+  rolling windows do not silently shorten across gaps.
 
 ## Market features (setting A)
 
 | Feature | Definition |
 | --- | --- |
-| `return_lag_k` | Log return of the bar `k` hours before bar `t` |
-| `volatility_24h` | Rolling 24-hour standard deviation of hourly log returns |
-| `rsi_14` | Relative Strength Index over 14 hours |
-| `macd` | MACD line with fast 12, slow 26 |
+| `return_lag_k` | Log return `r(t - (k - 1))`; `return_lag_1 = r(t)` is the latest completed bar and `return_lag_24 = r(t - 23)` |
+| `volatility_24h` | Population standard deviation (`ddof=0`) of the last 24 hourly log returns ending at bar `t` |
+| `rsi_14` | Relative Strength Index over 14 bars using Wilder smoothing (`100` in a pure uptrend, `0` in a pure downtrend) |
+| `macd` | `EMA_12(close) - EMA_26(close)` |
 | `macd_signal` | 9-period EMA of `macd` |
 | `macd_hist` | `macd - macd_signal` |
-| `volume_change` | Relative change in volume against the previous hour |
+| `volume_change` | `(volume(t) - volume(t - 1)) / volume(t - 1)`; undefined when previous volume is 0 |
 | `hour_sin`, `hour_cos` | Cyclic encoding of UTC hour of day |
 | `day_of_week_sin`, `day_of_week_cos` | Cyclic encoding of UTC day of week |
+
+Return lags come from `features.return_lags_hours` in `config/config.yaml`.
+Warm-up rows and bars missing any OHLCV or feature value are dropped. A bar
+whose next bar is missing keeps null `target_return` and `target_direction`
+instead of inventing a target. `target_direction` is null whenever
+`target_return` is null.
 
 ## Filtering and sentiment
 

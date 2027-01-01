@@ -1,6 +1,6 @@
 # Decisions and assumptions
 
-Date: 2027-01-01 (Phase 0)
+Date: 2027-01-01 (Phase 0, updated for Phase 1)
 
 ## Scope decisions
 
@@ -9,8 +9,45 @@ Date: 2027-01-01 (Phase 0)
   master prompt: research core first, app layer optional and last.
 - Python 3.11 is the target interpreter (`requires-python = ">=3.11,<3.12"`),
   created with `uv` because the system default is Python 3.14.
-- Phase 0 stops after docs, schemas, scaffold, config and Makefile. No ingestion,
-  filtering, models or API endpoints are implemented yet.
+- Phase 0 completed docs, schemas, scaffold, config and Makefile. Phase 1 adds
+  Binance hourly OHLCV ingestion and market features only; filtering, sentiment,
+  stream features, models and the API are still pending.
+
+## Phase 1 ingestion decisions
+
+- Binance public spot REST `/api/v3/klines` is used directly through the
+  standard library (no API key, no `ccxt` dependency). Endpoint, page limit,
+  timeout, retry count and backoff bounds live in `sources.binance` in
+  `config/config.yaml`.
+- Horizontal pagination uses a cursor on `open_time`, so backfills are
+  resumable by rerunning with the same window. HTTP 429, 418, 5xx and network
+  errors are retried with exponential backoff and jitter; `Retry-After` in
+  seconds is honoured. Other 4xx responses fail immediately.
+- Raw kline arrays are stored verbatim inside a metadata wrapper, one daily
+  JSONL file per coin keyed by UTC open date. Duplicate
+  `(symbol, interval, open_time)` records are skipped; existing files are only
+  appended to. Ingestion logs include a generated UTC run id.
+- Daily OHLCV storage and the feature table use only observed data. No gaps or
+  missing targets are filled with synthetic values.
+
+## Phase 1 market feature decisions
+
+- `pandas`/`numpy`/`duckdb`/`pyarrow` are core dependencies because Phase 1
+  produces Parquet.
+- Bars are reindexed on a continuous hourly grid before lags and rolling
+  windows. This prevents a missing bar from shortening a lag or rolling window;
+  bars with missing OHLCV or incomplete indicator warm-up are dropped.
+- Return lags come from `features.return_lags_hours`; RSI uses Wilder smoothing
+  over 14 bars; MACD uses EMA spans 12, 26 and 9; volatility is the 24-bar
+  population standard deviation; volume change is relative to the prior bar.
+- `target_return = r(t + 1) = ln(close(t + 1) / close(t))` and
+  `target_direction = 1` when `target_return > 0`, else `0`. A missing next bar
+  (or the latest bar) yields a null target.
+- Phase 1 verification on the live public endpoint fetched 744 BTC hourly bars
+  for 2026-12-01T00:00Z to 2027-01-01T00:00Z (31 daily files) and produced 711
+  feature rows after the 33-bar warm-up. The local raw and Parquet outputs are
+  generated data and remain ignored by git. This is a data smoke check, not a
+  model result.
 
 ## Assumptions for open inputs (section 20)
 
@@ -51,9 +88,9 @@ Date: 2027-01-01 (Phase 0)
   with placeholder trust 0.5. `feeds` is empty until the team verifies feed
   terms and approves a list.
 - `config/influencers.yaml` contains no invented handles.
-- Reddit/X compliance: no collection happens in Phase 0. Before any
-  collection, the team must read current developer terms, apply for Reddit
-  access where required, and record the terms date/version here.
+- Reddit/X compliance: Phase 1 collects only public Binance market data. Before
+  any Reddit or X collection, the team must read current developer terms, apply
+  for Reddit access where required, and record the terms date/version here.
 
 ## API keys needed later
 
@@ -66,5 +103,7 @@ Date: 2027-01-01 (Phase 0)
 
 ## Things not claimed
 
-No results, metrics, data, labels or API behaviour are invented in this phase.
-All thresholds and parameters are starting guesses from the prompt.
+No model results, evaluation metrics, bot labels or API behaviour are claimed
+yet. All thresholds and model parameters remain starting guesses from the
+prompt; Phase 1 only verifies real Binance OHLCV ingestion and market feature
+generation.
