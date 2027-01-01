@@ -1,0 +1,17 @@
+# DEMO ONLY synthetic influencer list for local pipeline review.
+# These are not real accounts and must never be used for X ingestion.
+# Populate config/influencers.yaml with real approved accounts instead.
+
+inclusion_rule: >
+  Synthetic demonstration handles created only to exercise the local software
+  pipeline. They are not real people and are not a research sample.
+
+accounts:
+  - handle: demo_influencer_1
+    platform: x
+    reason: Synthetic demo fixture, not a real account
+    added_by: demo-script
+  - handle: demo_influencer_2
+    platform: x
+    reason: Synthetic demo fixture, not a real account
+    added_by: demo-script

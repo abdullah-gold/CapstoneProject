@@ -16,3 +16,4 @@ data/labels/*
 !data/labels/.gitkeep
 data/results/*
 !data/results/.gitkeep
+data/demo/

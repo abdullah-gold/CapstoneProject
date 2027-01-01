@@ -118,6 +118,24 @@ Missing feeds, credentials, labels or FinBERT dependencies fail or skip
 visibly with a reason. See `docs/decisions.md` for the current blockers and
 limitations.
 
+### Synthetic demo data (local review only)
+
+To inspect the Phase 2 pipeline without real sources, approvals or credentials,
+generate a clearly labelled synthetic demo dataset:
+
+```bash
+.venv/bin/python scripts/generate_demo_data.py
+```
+
+Everything is written under `data/demo/` (ignored by git) using
+`config/demo.yaml`, `config/demo_source_trust.yaml` and
+`config/demo_influencers.yaml`. The script creates synthetic hourly prices,
+news/Reddit/X posts, synthetic demo labels, and runs filtering and scoring with
+a deterministic stand-in sentiment scorer. **It is not real data and must not
+be reported as research evidence**; real FinBERT and real labels remain
+required for actual results. You can also run stages against these paths with
+`make features CONFIG=config/demo.yaml`.
+
 ## Configuration
 
 - `config/config.yaml` — all parameters (assets, frequency, filtering, regime,

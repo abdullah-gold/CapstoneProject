@@ -1,0 +1,30 @@
+# DEMO ONLY synthetic trust config. Do not use these feed names for real collection.
+# Real feeds belong in config/source_trust.yaml after team approval.
+
+news_tiers:
+  tier_1: 1.0
+  tier_2: 0.7
+
+feeds:
+  - name: demo-feed-a
+    url: https://demo.invalid/feed-a.xml
+    tier: tier_1
+    enabled: true
+    language: en
+  - name: demo-feed-b
+    url: https://demo.invalid/feed-b.xml
+    tier: tier_2
+    enabled: true
+    language: en
+
+crowd:
+  default: 0.5
+  subreddits:
+    CryptoCurrency: 0.5
+    Bitcoin: 0.5
+    ethereum: 0.5
+    solana: 0.5
+    CryptoMarkets: 0.5
+
+influencer:
+  default: 0.8

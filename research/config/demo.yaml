@@ -1,0 +1,120 @@
+# DEMO ONLY synthetic configuration for local pipeline review.
+# Uses data/demo/ and demo source files; never mix with real collection.
+# Values are starting guesses from the master prompt, not findings.
+# Tune only on validation data inside each training fold and record the final values per run.
+
+project:
+  name: cryptoverse
+  language: en
+
+# Paths are relative to the research/ directory.
+trust_file: config/demo_source_trust.yaml
+influencers_file: config/demo_influencers.yaml
+
+data:
+  coins: [BTC, ETH, SOL]
+  frequency: 1h # hourly bars; 4h is optional
+  history_months: 12
+  timezone: UTC
+  raw_dir: data/demo/raw # DEMO synthetic raw JSONL only
+  interim_dir: data/demo/interim
+  processed_dir: data/demo/processed
+  labels_dir: data/demo/labels
+  results_dir: data/demo/results
+
+sources:
+  binance:
+    enabled: false # demo bars are generated locally
+    market: spot
+    quote_asset: USDT
+    base_url: https://api.binance.com
+    page_limit: 1000
+    request_timeout_seconds: 30
+    max_retries: 5
+    backoff_base_seconds: 0.5
+    backoff_max_seconds: 30.0
+  news:
+    enabled: false # demo posts are generated locally
+    request_timeout_seconds: 30
+    max_retries: 5
+    backoff_base_seconds: 0.5
+    backoff_max_seconds: 30.0
+  reddit:
+    enabled: false # demo posts are generated locally
+    subreddits: [CryptoCurrency, Bitcoin, ethereum, solana, CryptoMarkets]
+    base_url: https://oauth.reddit.com
+    token_url: https://www.reddit.com/api/v1/access_token
+    request_timeout_seconds: 30
+    max_requests_per_minute: 60 # conservative default; verify current Reddit terms
+    max_retries: 5
+    backoff_base_seconds: 0.5
+    backoff_max_seconds: 30.0
+    user_cache_file: reddit_users.json
+    language: en
+  influencer:
+    enabled: false # X only after a paid key and an explicit budget are approved
+    platform: x
+    base_url: https://api.x.com/2
+    max_results_per_request: 100
+    request_timeout_seconds: 30
+    budget_file: x_budget_usage.json
+
+filtering:
+  tau_age_days: 7
+  tau_followers: 10
+  tau_karma: 10 # Reddit crowd stream replaces followers with karma
+  duplicate_cosine_threshold: 0.85
+
+sentiment:
+  model_name: ProsusAI/finbert
+  batch_size: 32
+  shrinkage_k: 1.0
+
+influencer:
+  response_horizon_hours: 3
+  decay_tau_hours: 6
+  beta_shrinkage_lambda: 5
+  # Budget guard for X. Zero means no reads are allowed until the team sets a budget.
+  budget:
+    max_reads_per_day: 0
+    max_total_reads: 0
+
+regime:
+  vol_window_hours: 24
+  high_vol_percentile: 0.80
+
+features:
+  sequence_length: 24
+  return_lags_hours: [1, 2, 3, 6, 12, 24]
+
+walk_forward:
+  train_min_share: 0.60
+  test_window_days: 30
+  step_days: 30
+  embargo_bars: 1
+
+backtest:
+  fee: 0.001
+  default_slippage: 0.0005
+  slippage_grid: [0.0, 0.0005, 0.001, 0.002]
+  threshold: null # tuned on validation inside each training window when null
+
+models:
+  neural_seeds: 5
+  base_seed: 42
+  xgboost:
+    max_depth: 4 # tuning range 3 to 6
+    learning_rate: 0.05
+    subsample: 0.8
+    colsample_bytree: 0.8
+    early_stopping_rounds: 50
+  dl:
+    hidden_size: 64
+    num_layers: 1 # 1 to 2
+    dropout: 0.2
+    transformer_layers: 2
+    transformer_heads: 4
+    d_model: 64
+    learning_rate: 0.001
+    max_epochs: 50
+    patience: 5
