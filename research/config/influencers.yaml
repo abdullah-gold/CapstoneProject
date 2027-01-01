@@ -1,0 +1,16 @@
+# X accounts used for the influencer stream.
+# The team must populate this list before turning sources.influencer.enabled on in config.yaml.
+# Handles are intentionally empty in Phase 0: do not invent accounts or inclusion reasons.
+
+inclusion_rule: >
+  Public X accounts that primarily post crypto market analysis for BTC, ETH or SOL,
+  selected before the study period starts, with a written reason for inclusion for each
+  account. Selection must not depend on later price performance.
+
+accounts: []
+# Example entry (fill in only for a real selected account):
+# accounts:
+#   - handle: example
+#     platform: x
+#     reason: Why this account is in the panel
+#     added_by: team member

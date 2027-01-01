@@ -1,0 +1,23 @@
+# Source trust weights and stream source lists.
+# Trust values are placeholders from the master prompt (section 16), not findings. Test them by ablation.
+# Do not add feeds you have not verified. Feed entries must have: name, url, tier (tier_1 | tier_2), enabled.
+
+news_tiers:
+  tier_1: 1.0
+  tier_2: 0.7
+
+# News feeds and free APIs. Populate after the team approves the list and checks each source's terms.
+feeds: []
+
+crowd:
+  # Reddit is the primary crowd stream. Subreddit trust is ablated later.
+  default: 0.5
+  subreddits:
+    CryptoCurrency: 0.5
+    Bitcoin: 0.5
+    ethereum: 0.5
+    solana: 0.5
+    CryptoMarkets: 0.5
+
+influencer:
+  default: 0.8

@@ -1,0 +1,89 @@
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+import yaml
+from pydantic import ValidationError
+
+from cryptoverse.config import load_config, load_influencers, load_source_trust
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def test_shipped_config_loads_with_master_prompt_defaults() -> None:
+    cfg = load_config(ROOT / "config/config.yaml")
+
+    assert cfg.project.name == "cryptoverse"
+    assert cfg.project.language == "en"
+    assert cfg.data.coins == ["BTC", "ETH", "SOL"]
+    assert cfg.data.frequency == "1h"
+    assert cfg.data.history_months == 12
+    assert cfg.filtering.tau_age_days == 7
+    assert cfg.filtering.tau_followers == 10
+    assert cfg.filtering.tau_karma == 10
+    assert cfg.filtering.duplicate_cosine_threshold == 0.85
+    assert cfg.sentiment.shrinkage_k == 1.0
+    assert cfg.influencer.response_horizon_hours == 3
+    assert cfg.influencer.decay_tau_hours == 6
+    assert cfg.influencer.beta_shrinkage_lambda == 5
+    assert cfg.influencer.budget.max_reads_per_day == 0
+    assert cfg.influencer.budget.max_total_reads == 0
+    assert cfg.regime.vol_window_hours == 24
+    assert cfg.regime.high_vol_percentile == 0.80
+    assert cfg.features.sequence_length == 24
+    assert cfg.walk_forward.train_min_share == 0.60
+    assert cfg.walk_forward.test_window_days == 30
+    assert cfg.walk_forward.embargo_bars == 1
+    assert cfg.backtest.fee == 0.001
+    assert cfg.backtest.default_slippage == 0.0005
+    assert cfg.backtest.slippage_grid == [0.0, 0.0005, 0.001, 0.002]
+    assert cfg.backtest.threshold is None
+    assert cfg.models.neural_seeds == 5
+    assert cfg.models.xgboost.max_depth == 4
+
+
+def test_shipped_source_files_exist_and_have_no_invented_entries() -> None:
+    cfg = load_config(ROOT / "config/config.yaml")
+    trust_path = ROOT / cfg.trust_file
+    influencers_path = ROOT / cfg.influencers_file
+    assert trust_path.exists()
+    assert influencers_path.exists()
+
+    trust = load_source_trust(trust_path)
+    assert trust.news_tiers.tier_1 == 1.0
+    assert trust.news_tiers.tier_2 == 0.7
+    assert trust.crowd.default == 0.5
+    assert trust.influencer.default == 0.8
+    assert trust.feeds == []
+    assert trust.crowd.subreddits["Bitcoin"] == 0.5
+
+    influencers = load_influencers(influencers_path)
+    assert influencers.accounts == []
+    assert "crypto market analysis" in influencers.inclusion_rule
+
+
+def test_config_rejects_unknown_key(tmp_path: Path) -> None:
+    data = yaml.safe_load((ROOT / "config/config.yaml").read_text(encoding="utf-8"))
+    data["unknown_setting"] = True
+    path = tmp_path / "config.yaml"
+    path.write_text(yaml.safe_dump(data), encoding="utf-8")
+
+    with pytest.raises(ValidationError):
+        load_config(path)
+
+
+def test_config_rejects_lowercase_coin_and_invalid_frequency(tmp_path: Path) -> None:
+    data = yaml.safe_load((ROOT / "config/config.yaml").read_text(encoding="utf-8"))
+    data["data"]["coins"] = ["btc"]
+    data["data"]["frequency"] = "5m"
+    path = tmp_path / "config.yaml"
+    path.write_text(yaml.safe_dump(data), encoding="utf-8")
+
+    with pytest.raises(ValidationError):
+        load_config(path)
+
+
+def test_missing_config_file_fails_clearly(tmp_path: Path) -> None:
+    with pytest.raises(FileNotFoundError, match="config file not found"):
+        load_config(tmp_path / "missing.yaml")

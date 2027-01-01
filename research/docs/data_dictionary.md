@@ -1,0 +1,89 @@
+# Data dictionary
+
+Definitions for derived values and column names used across the research
+datasets. File formats and validation constraints are in `docs/schemas.md`.
+
+## Time and targets
+
+- `t`: start of hourly bar, UTC.
+- `r(t) = ln(close(t) / close(t - 1))` for a completed bar; prediction target is
+  `target_return = r(t + 1)`.
+- `target_direction = 1` if `target_return > 0`, else `0`.
+- Bar `t` features only use posts and prices with timestamp before `t + 1h`.
+
+## Market features (setting A)
+
+| Feature | Definition |
+| --- | --- |
+| `return_lag_k` | Log return of the bar `k` hours before bar `t` |
+| `volatility_24h` | Rolling 24-hour standard deviation of hourly log returns |
+| `rsi_14` | Relative Strength Index over 14 hours |
+| `macd` | MACD line with fast 12, slow 26 |
+| `macd_signal` | 9-period EMA of `macd` |
+| `macd_hist` | `macd - macd_signal` |
+| `volume_change` | Relative change in volume against the previous hour |
+| `hour_sin`, `hour_cos` | Cyclic encoding of UTC hour of day |
+| `day_of_week_sin`, `day_of_week_cos` | Cyclic encoding of UTC day of week |
+
+## Filtering and sentiment
+
+| Symbol | Definition |
+| --- | --- |
+| `kappa` | 1 if post passes the hard filter, else 0. Fails if account age < `tau_age` AND audience proxy < threshold (`followers < tau_followers`, Reddit: `karma < tau_karma`) |
+| `cluster_id`, `cluster_size` | TF-IDF cosine near-duplicate cluster at similarity >= `theta` |
+| `novelty` | `1 / cluster_size` |
+| `bot_prob` | Bot model probability in `[0, 1]` |
+| `p_pos`, `p_neu`, `p_neg` | FinBERT probabilities |
+| `s` | `p_pos - p_neg` in `[-1, 1]` |
+| `c` | `max(p_pos, p_neu, p_neg)` |
+| `trust` | Source trust value from `config/source_trust.yaml` |
+| `w` | `kappa * trust * (1 - bot_prob) * novelty * c * ln(1 + engagement)` |
+
+`engagement` is the snapshot known at prediction time:
+- X/other: likes + reposts + replies.
+- Reddit: score + number of comments.
+- If only a later snapshot exists, use engagement factor `1` and record the
+  limitation in run metadata.
+
+## Stream features (per coin and hour, streams `news` and `crowd`)
+
+| Feature | Definition |
+| --- | --- |
+| `S` | `sum(w * s) / (sum(w) + k)` over posts with timestamp < `t + 1h`; 0 when no posts |
+| `dS` | `S(t) - S(t - 1)` |
+| `D` | Weighted standard deviation of `s` (disagreement) |
+| `A` | `ln(1 + number of posts)` after duplicate collapse (stored as `A_news`, `A_crowd`) |
+| `missing` | 1 when no posts are available for that hour (`missing_news`, `missing_crowd`) |
+| `S_plain` | Unweighted, unfiltered mean of `s`, used only in setting B |
+
+## Influencer signal
+
+- `beta_j`: shrunk mean of `sign(s_e) * ln(P(t_e + h) / P(t_e))` over
+  influencer `j`'s posts whose response window `t_e + h` ended inside the
+  training window:
+  `beta_shrunk = beta * n_j / (n_j + lambda)`.
+- `I_influencer(t)`: sum over earlier posts `e` of
+  `s_e * beta_j(e) * exp(-(t - t_e) / tau)`. Null when influencer stream is off.
+
+## Regime
+
+- `high-vol` if rolling 24-hour volatility exceeds the 80th percentile of the
+  training window.
+- Otherwise `bull` if rolling mean return > 0, else `bear`.
+- Cut-offs are fit per fold on training data only.
+
+## Feature settings
+
+- `A`: market features only.
+- `B`: `A` + `S_plain_news` + `S_plain_crowd`.
+- `C`: `A` + `S`, `dS`, `D`, `A`, `missing` flags for both streams + `I_influencer`
+  + `regime` + `S_*_x_*` regime interactions.
+
+## Evaluation terms
+
+- `y_true_return`, `y_hat_return`: true and predicted next-hour log return.
+- `p_up`: model probability of upward direction.
+- `net return per bar`: `position(t - 1) * r(t) - cost * abs(position(t) - position(t - 1))`.
+- Costs: fee `0.001` per trade, default slippage `0.0005`; sensitivity grid
+  `[0, 0.0005, 0.001, 0.002]`.
+- Sharpe annualization for 24/7 hourly data uses `sqrt(8760)`.

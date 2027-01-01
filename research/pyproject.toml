@@ -1,0 +1,56 @@
+[build-system]
+requires = ["hatchling>=1.25"]
+build-backend = "hatchling.build"
+
+[project]
+name = "cryptoverse-research"
+version = "0.1.0"
+description = "CryptoVerse research backend: credibility-weighted sentiment and hourly return forecasting for BTC, ETH and SOL."
+readme = "README.md"
+requires-python = ">=3.11,<3.12"
+dependencies = [
+  "pydantic>=2.9,<3",
+  "pyyaml>=6.0,<7",
+  "python-dotenv>=1.0,<2",
+]
+
+[project.optional-dependencies]
+data = [
+  "pandas>=2.2,<3",
+  "numpy>=2.0,<3",
+  "duckdb>=1.1,<2",
+  "pyarrow>=17,<21",
+]
+ml = [
+  "scikit-learn>=1.5,<2",
+  "xgboost>=2.1,<4",
+  "statsmodels>=0.14,<1",
+]
+dl = [
+  "torch>=2.4,<3",
+  "transformers>=4.44,<6",
+]
+api = [
+  "fastapi>=0.115,<1",
+  "uvicorn[standard]>=0.30,<1",
+]
+dev = [
+  "pytest>=8.3,<9",
+  "ruff>=0.7,<1",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/cryptoverse"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+addopts = "-q"
+
+[tool.ruff]
+target-version = "py311"
+line-length = 120
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
