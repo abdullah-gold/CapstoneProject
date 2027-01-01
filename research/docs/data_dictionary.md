@@ -79,11 +79,11 @@ subreddit value with fallback to `crowd.default`, influencer by
 | Feature | Definition |
 | --- | --- |
 | `S` | `sum(w * s) / (sum(w) + k)` over posts with timestamp < `t + 1h`; 0 when no posts |
-| `dS` | `S(t) - S(t - 1)` |
-| `D` | Weighted standard deviation of `s` (disagreement) |
-| `A` | `ln(1 + number of posts)` after duplicate collapse (stored as `A_news`, `A_crowd`) |
+| `dS` | `S(t) - S(t - 1h)` on the continuous hourly grid |
+| `D` | Population weighted standard deviation of `s` within the hour (disagreement) |
+| `A` | `ln(1 + number of distinct cluster_id values)` after duplicate collapse (stored as `A_news`, `A_crowd`) |
 | `missing` | 1 when no posts are available for that hour (`missing_news`, `missing_crowd`) |
-| `S_plain` | Unweighted, unfiltered mean of `s`, used only in setting B |
+| `S_plain` | Unweighted, unfiltered mean of `s` with no shrinkage, used only in setting B |
 
 ## Influencer signal
 
@@ -91,8 +91,11 @@ subreddit value with fallback to `crowd.default`, influencer by
   influencer `j`'s posts whose response window `t_e + h` ended inside the
   training window:
   `beta_shrunk = beta * n_j / (n_j + lambda)`.
-- `I_influencer(t)`: sum over earlier posts `e` of
-  `s_e * beta_j(e) * exp(-(t - t_e) / tau)`. Null when influencer stream is off.
+- `I_influencer(t)`: sum over posts bucketed at or before bar `t` of
+  `s_e * beta_j(e) * exp(-(t - bucket_e) / tau)`, where `bucket_e` is the start
+  of the post's UTC hour. Null when influencer stream is off.
+- Price times for beta use the hourly close at the post's bar start and the
+  close `h` bars later; only response bars at or before `train_end` count.
 
 ## Regime
 
@@ -106,7 +109,9 @@ subreddit value with fallback to `crowd.default`, influencer by
 - `A`: market features only.
 - `B`: `A` + `S_plain_news` + `S_plain_crowd`.
 - `C`: `A` + `S`, `dS`, `D`, `A`, `missing` flags for both streams + `I_influencer`
-  + `regime` + `S_*_x_*` regime interactions.
+  (when enabled) + `regime` + `S_*_x_*` regime interactions. When the
+  influencer stream is disabled, `I_influencer` is null in the table and
+  omitted from the setting-C model input columns.
 
 ## Evaluation terms
 

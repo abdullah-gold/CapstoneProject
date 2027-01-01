@@ -10,7 +10,7 @@ forecasts over (A) market data only and (B) market data plus plain average
 sentiment? Correctness, reproducibility and zero data leakage matter more than
 features or speed. No results are claimed yet.
 
-## Status: Phase 2 implementation complete (synthetic verification)
+## Status: Phase 3 implementation complete (synthetic verification)
 
 - **Phase 0:** scaffold, configuration, Pydantic schemas and tests.
 - **Phase 1:** Binance hourly OHLCV ingestion (resumable, idempotent, retries
@@ -22,9 +22,15 @@ features or speed. No results are claimed yet.
   feature/model pipeline with label export and metrics, FinBERT adapter with
   post-id cache, source trust resolution and credibility weights, writing
   `filtered_posts.parquet`, `scored_posts.parquet` and `bot_metrics.json`.
+- **Phase 3:** hourly news/crowd stream features (`S`, `dS`, `D`, `A`,
+  `S_plain`, `missing`), causal influencer beta estimation and decaying
+  signal, training-window regime cut-offs, hourly feature table with schema
+  validation, settings A/B/C column definitions, walk-forward folds with an
+  embargo, and leakage tests (no future features, finished-window beta,
+  train-only cut-offs, temporal engagement snapshots).
 
-Real Phase 2 collection and scoring are blocked on external inputs, so Phase 2
-is verified with clearly labelled synthetic fixtures only (see
+Real Phase 2-3 collection and scoring are blocked on external inputs, so they
+are verified with clearly labelled synthetic fixtures only (see
 `docs/decisions.md`):
 
 - `config/source_trust.yaml` has no approved enabled news feeds yet.
@@ -37,8 +43,8 @@ is verified with clearly labelled synthetic fixtures only (see
 - The optional FinBERT dependencies (`--extra dl`) are not installed and the
   model is loaded lazily; `sentiment` fails visibly until they are installed.
 
-Later phases (stream features, models, walk-forward evaluation, backtests,
-ablations and API) remain to be implemented.
+Later phases (models, walk-forward evaluation, backtests, ablations and API)
+remain to be implemented.
 
 ```text
 research/
@@ -49,11 +55,14 @@ research/
     schemas.py, config.py, cli.py
     ingest/     binance.py, storage.py, news.py, social.py, influencers.py,
                 common.py, http.py
-    features/   market_features.py
+    features/   market_features.py, build_table.py, settings_abc.py
     filtering/  hard_filter.py, dedup.py, bot_model.py, labelling.py, pipeline.py
-    sentiment/  finbert.py, weights.py, pipeline.py
-    regime/ models/ evaluation/ api/ utils/
-  scripts/  export_bot_label_sample.py
+    sentiment/  finbert.py, weights.py, pipeline.py, stream_features.py,
+                influencer_signal.py
+    regime/     regime.py
+    evaluation/ walk_forward.py
+    models/ api/ utils/
+  scripts/  export_bot_label_sample.py, generate_demo_data.py
   tests/    notebooks/  Makefile  pyproject.toml
 ```
 
@@ -89,9 +98,13 @@ make features ARGS="--coin BTC"
 UTC. Without dates, ingestion defaults to the configured history window ending
 at the current UTC hour. Raw files land in
 `data/raw/binance/<coin>/<YYYY-MM-DD>.jsonl` and the feature table in
-`data/processed/market_features.parquet`. The features stage currently writes
-only the market (setting A) subset; stream features and settings B/C are added
-in Phase 3.
+`data/processed/market_features.parquet`. When raw posts plus
+`filtered_posts.parquet` and `scored_posts.parquet` exist, the same stage also
+writes the full Phase 3 table (market + stream + influencer + regime +
+interactions) to `data/processed/hourly_features.parquet`. That CLI output is
+a full-range preview only; walk-forward evaluation must call
+`build_feature_table` per fold so regime cut-offs and influencer betas use the
+training window only.
 
 ## Phase 2 workflow
 
@@ -169,7 +182,7 @@ make test          # pytest
 make lint          # ruff check src tests
 make setup         # uv sync --extra dev
 make ingest        # Phase 1-2: Binance + optional news/Reddit/X ingestion
-make features      # Phase 1: market features; Phase 3 adds stream features
+make features      # Phase 1/3: market features and preview hourly_features
 make export-labels # Phase 2: export bot-labelling sample CSV
 make filter        # Phase 2: hard filter, duplicate clustering, bot model
 make sentiment     # Phase 2: FinBERT and credibility weights

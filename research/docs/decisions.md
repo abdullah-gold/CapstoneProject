@@ -1,6 +1,6 @@
 # Decisions and assumptions
 
-Date: 2027-01-01 (Phase 0, updated for Phase 1 and Phase 2)
+Date: 2027-01-01 (Phase 0, updated for Phases 1-3)
 
 ## Scope decisions
 
@@ -10,9 +10,11 @@ Date: 2027-01-01 (Phase 0, updated for Phase 1 and Phase 2)
 - Python 3.11 is the target interpreter (`requires-python = ">=3.11,<3.12"`),
   created with `uv` because the system default is Python 3.14.
 - Phase 0 completed docs, schemas, scaffold, config and Makefile. Phase 1 added
-  Binance hourly OHLCV ingestion and market features. Phase 2 adds optional
+  Binance hourly OHLCV ingestion and market features. Phase 2 added optional
   news/Reddit/X ingestion, filtering and bot model, FinBERT scoring and
-  credibility weights; stream features, models and the API are still pending.
+  credibility weights. Phase 3 added stream features, influencer beta/signal,
+  regime labelling, the hourly feature table and settings A/B/C; models and
+  the API are still pending.
 
 ## Phase 1 ingestion decisions
 
@@ -207,11 +209,87 @@ Date: 2027-01-01 (Phase 0, updated for Phase 1 and Phase 2)
 - Reddit/X developer terms must be read and the date/version recorded here
   before any real collection; Reddit approval should be kept in `docs/`.
 
+## Phase 3 feature and leakage decisions
+
+- **Bar timing and assignment.** Bar `t` covers `[t, t + 1h)`. A post is
+  assigned to the hour bucket containing its publish time (`floor` to hour).
+  Bar `t` may include posts published during that hour because the prediction
+  time is the end of the bar (`t + 1h`); any post with timestamp `>= t + 1h` is
+  excluded. Features are never computed from future buckets.
+- **Stream formulas.** `S = sum(w*s) / (sum(w) + k)` with `w` recomputed from
+  its components (`kappa * trust * (1 - bot_prob) * novelty * c` times the
+  causal engagement factor) whenever those components are present. When only a
+  precomputed `w` column is supplied it is used as-is because the engagement
+  snapshot cannot be reconstructed. Empty hours have `S = 0`, `S_plain = 0`,
+  `D = 0`, `A = 0`, `missing = true`. `D` is the population weighted standard
+  deviation of `s` within the hour. `A = ln(1 + number of distinct cluster_id
+  values)` (duplicates collapse to one cluster). `S_plain` is the unweighted,
+  unfiltered mean of `s` including hard-filtered/bot-like posts and uses no
+  shrinkage. `dS = S(t) - S(t - 1h)` is computed on a continuous hourly grid
+  even when the requested index skips a bar.
+- **Engagement timing.** The engagement factor is `ln(1 + likes + reposts +
+  replies)` only when `engagement_collected_at_utc <= t + 1h` (prediction
+  time). A missing snapshot or a snapshot taken after prediction time falls
+  back to factor `1` and does not retroactively change earlier bars. This is
+  the documented limitation required by section 15; the synthetic demo uses
+  snapshots collected within the bar.
+- **Influencer beta.** Posts are bucketed by the start of their publish hour
+  `t_e`; the response is `sign(s_e) * ln(close(t_e + h) / close(t_e))` on the
+  hourly close series. Only posts whose response bar satisfies `t_e + h <=
+  train_end` and whose two price points exist contribute. Shrinkage is
+  `mean * n_j / (n_j + lambda)`. `estimate_beta` is fitted per fold with the
+  training fold end; the full-range CLI preview must not be used for
+  evaluation.
+- **Influencer signal.** `I(t) = sum_{buckets <= t} sum_{posts in bucket}
+  s_e * beta_j * exp(-(t - bucket)/tau)`, where the bucket is the post's hour
+  start. Posts in the current bar have decay age 0 relative to the bar start
+  (consistent with the bar feature contract). When
+  `sources.influencer.enabled` is false, `I_influencer` is null and setting C
+  drops the column; all settings still build.
+- **Regime cut-offs.** Rolling 24-hour log-return population std and mean
+  return are computed causally. `fit_regime` takes the `q` quantile only from
+  rows with timestamp `<= train_end`. A bar is `high-vol` if its rolling
+  volatility is strictly greater than the training cut-off, otherwise `bull`
+  if the rolling mean return is positive, else `bear`. Bars without enough
+  history have no regime label and `build_feature_table` fails visibly rather
+  than inventing one. Interaction columns are `S_stream * 1[regime = g]`.
+- **Settings.** A is market features only. B is A plus `S_plain_news` and
+  `S_plain_crowd`. C is A plus `S,dS,D,A,missing` for both streams, plus
+  `I_influencer` when enabled, `regime`, and the six `S_*_x_*` interactions.
+  The stored hourly table always contains all columns; `settings_abc.py` selects
+  and validates each model input setting.
+- **Walk-forward.** Expanding training windows with fixed-length test windows
+  and `embargo_bars`; every fold enforces
+  `max(train) + embargo < min(test)` and there is no random splitting.
+- **Still pending in the leakage acceptance list.** Scaler fitting, ARIMA order
+  selection and bot-model fold training are part of the model/evaluation
+  phases (Phases 4-5), so their train-only tests are not claimed yet. Phase 3
+  verifies train-only regime cut-offs and beta, and no-future feature tests.
+- **Synthetic demo.** `scripts/generate_demo_data.py` writes clearly labelled
+  synthetic data only under ignored `data/demo/` using separate `demo*` configs
+  and a deterministic lexicon stand-in scorer. It is for local review and must
+  never be cited as research evidence.
+
+## Phase 3 verification
+
+- `make test` and `make lint` pass after adding Phase 3 tests. They cover
+  stream formulas and empty-hour shrinkage, setting-B plain means, future
+  engagement snapshots, finished-window beta estimation, influencer decay and
+  causality, train-only regime cut-offs, embargoed walk-forward folds, full
+  feature-table schema validation for settings A/B/C, disabled-influencer
+  handling and no-future-feature invariance under truncating bars and posts.
+- The synthetic demo generator produces 220 labelled demo posts and 621 demo
+  hourly feature rows for BTC/ETH/SOL under `data/demo/`. These are synthetic
+  fixtures, not research results.
+- No real Phase 3 feature table from live Reddit/news/X data exists yet; the
+  real `data/processed/hourly_features.parquet` is not generated until Phase 2
+  approved sources and FinBERT labels/scores exist.
+
 ## Things not claimed
 
 No model results, evaluation metrics, real bot labels, real sentiment scores
 or API behaviour are claimed yet. All thresholds and model parameters remain
 starting guesses from the prompt. Phase 1 verified real Binance OHLCV
-ingestion and market feature generation; Phase 2 verifies the pipeline only
-with synthetic fixtures until approved real sources, labels and FinBERT
-dependencies are in place.
+ingestion and market feature generation; Phase 2-3 verify the pipeline only
+with synthetic fixtures/demo data until approved real sources, labels and
+FinBERT dependencies are in place.

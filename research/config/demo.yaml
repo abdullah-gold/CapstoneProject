@@ -52,7 +52,7 @@ sources:
     user_cache_file: reddit_users.json
     language: en
   influencer:
-    enabled: false # X only after a paid key and an explicit budget are approved
+    enabled: true # DEMO synthetic feature computation only; budget is 0 so real X ingest stops safely
     platform: x
     base_url: https://api.x.com/2
     max_results_per_request: 100

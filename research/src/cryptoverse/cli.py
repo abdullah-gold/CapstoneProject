@@ -16,6 +16,12 @@ import pandas as pd
 from dotenv import load_dotenv
 
 from .config import AppConfig, load_config, load_influencers, load_source_trust
+from .features.build_table import (
+    HOURLY_FEATURES_FILENAME,
+    build_feature_table,
+    merge_post_tables,
+    write_hourly_features,
+)
 from .features.market_features import (
     MARKET_FEATURES_FILENAME,
     compute_market_features,
@@ -264,6 +270,8 @@ def _run_features(config: AppConfig, base_dir: Path, args: argparse.Namespace) -
     logger = get_logger("cryptoverse.features", run_id=run_id)
     logger.info("building market features for %s", ",".join(coins))
     frames: list[pd.DataFrame] = []
+    market_by_coin: dict[str, pd.DataFrame] = {}
+    bars_by_coin: dict[str, pd.DataFrame] = {}
     for coin in coins:
         symbol = binance_symbol(coin, config.sources.binance.quote_asset)
         bars = load_bars_from_raw(raw_dir, coin, symbol, config.data.frequency)
@@ -277,6 +285,8 @@ def _run_features(config: AppConfig, base_dir: Path, args: argparse.Namespace) -
             return_lags=config.features.return_lags_hours,
         )
         frames.append(features)
+        market_by_coin[coin] = features
+        bars_by_coin[coin] = bars
         start = features["timestamp_utc"].min()
         end = features["timestamp_utc"].max()
         print(f"{coin}: bars={len(bars)} feature_rows={len(features)} range={start} .. {end}")
@@ -286,6 +296,48 @@ def _run_features(config: AppConfig, base_dir: Path, args: argparse.Namespace) -
     output_path = base_dir / config.data.processed_dir / MARKET_FEATURES_FILENAME
     write_market_features(combined, output_path)
     print(f"wrote {len(combined)} rows to {output_path}")
+
+    filtered_path = base_dir / config.data.processed_dir / FILTERED_POSTS_FILENAME
+    scored_path = base_dir / config.data.processed_dir / SCORED_POSTS_FILENAME
+    raw_posts = read_raw_posts(raw_dir)
+    if not raw_posts or not filtered_path.exists() or not scored_path.exists():
+        logger.warning(
+            "skipping hourly_features.parquet: raw posts, %s and %s are required (run filter and sentiment first)",
+            filtered_path.name,
+            scored_path.name,
+        )
+        return 0
+    raw_frame = raw_posts_frame(raw_posts)
+    filtered = pd.read_parquet(filtered_path)
+    scored = pd.read_parquet(scored_path)
+    merged_posts = merge_post_tables(raw_frame, filtered, scored)
+    logger.warning(
+        "building a full-range preview hourly_features.parquet; walk-forward evaluation must call "
+        "build_feature_table per fold so regime cut-offs and beta use the training fold only"
+    )
+    hourly_frames: list[pd.DataFrame] = []
+    for coin in coins:
+        if coin not in market_by_coin:
+            continue
+        table = build_feature_table(
+            coin,
+            "C",
+            None,
+            market_features=market_by_coin[coin],
+            scored_posts=merged_posts,
+            config=config,
+            prices=bars_by_coin[coin],
+        )
+        hourly_frames.append(table)
+        print(f"{coin}: hourly_rows={len(table)}")
+    hourly = (
+        pd.concat(hourly_frames, ignore_index=True)
+        .sort_values(["coin", "timestamp_utc"])
+        .reset_index(drop=True)
+    )
+    hourly_path = base_dir / config.data.processed_dir / HOURLY_FEATURES_FILENAME
+    write_hourly_features(hourly, hourly_path)
+    print(f"wrote {len(hourly)} rows to {hourly_path}")
     return 0
 
 
