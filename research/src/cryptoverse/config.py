@@ -172,7 +172,7 @@ class ModelsConfig(ConfigModel):
     base_seed: int
     validation_fraction: float = Field(default=0.15, gt=0, lt=0.5)
     svr_c_grid: list[float] = Field(default_factory=lambda: [0.1, 1.0, 10.0])
-    svr_epsilon_grid: list[float] = Field(default_factory=lambda: [0.001, 0.01])
+    svr_epsilon_grid: list[float] = Field(default_factory=lambda: [0.0001, 0.001, 0.01])
     xgboost: XGBoostConfig
     dl: DLConfig
 
