@@ -401,7 +401,12 @@ def _run_train(config: AppConfig, base_dir: Path, args: argparse.Namespace) -> i
         ",".join(settings),
         seed,
     )
-    runner = ExperimentRunner(config, base_dir, run_id=run_id)
+    runner = ExperimentRunner(
+        config,
+        base_dir,
+        run_id=run_id,
+        model_export_dir=base_dir / config.data.results_dir / run_id / "models",
+    )
     results, skipped = runner.run_matrix(
         models=models,
         settings=settings,

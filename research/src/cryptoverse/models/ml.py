@@ -172,6 +172,7 @@ def fit_predict_xgboost(
     y_hat = np.asarray(regressor.predict(X_test_arr), dtype=float)
 
     classifier = None
+    base_rate: float | None = None
     if len(np.unique(dir_fit)) == 2:
         classifier = xgb.XGBClassifier(
             objective="binary:logistic",
@@ -213,6 +214,12 @@ def fit_predict_xgboost(
         validation_p_up=validation_p_up,
         feature_names=feature_names,
         shap_values=shap_matrix,
+        model_artifact={
+            "regressor": regressor,
+            "classifier": classifier,
+            "feature_names": feature_names,
+            "base_rate": base_rate,
+        },
     )
 
 

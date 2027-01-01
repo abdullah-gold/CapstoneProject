@@ -1,6 +1,6 @@
 # Decisions and assumptions
 
-Date: 2027-01-01 (Phase 0, updated for Phases 1-4)
+Date: 2027-01-01 (Phase 0, updated for Phases 1-6)
 
 ## Scope decisions
 
@@ -13,8 +13,10 @@ Date: 2027-01-01 (Phase 0, updated for Phases 1-4)
   Binance hourly OHLCV ingestion and market features. Phase 2 added optional
   news/Reddit/X ingestion, filtering and bot model, FinBERT scoring and
   credibility weights. Phase 3 added stream features, influencer beta/signal,
-  regime labelling, the hourly feature table and settings A/B/C; models and
-  the API are still pending.
+  regime labelling, the hourly feature table and settings A/B/C. Phase 4 added
+  baselines and walk-forward evaluation, Phase 5 added neural models,
+  CredSent-XGB, backtests, ablations, SHAP and reports, and Phase 6 added the
+  read-only API over stored outputs and saved model artifacts.
 
 ## Phase 1 ingestion decisions
 
@@ -447,9 +449,9 @@ Date: 2027-01-01 (Phase 0, updated for Phases 1-4)
   skipped with the reason in `run_metadata.json` and the report. Setting A
   models including neural models run on available real Binance data. No
   synthetic data is mixed into real paths.
-- **Setup.** `make setup` now installs `dev`, `ml` and `dl`; neural models
-  require PyTorch and FinBERT scoring requires transformers. CPU execution is
-  sufficient for the small models.
+- **Setup.** `make setup` installs `dev`, `ml`, `dl` and `api`; neural models
+  require PyTorch, FinBERT scoring requires transformers, and the read-only API
+  requires FastAPI/uvicorn. CPU execution is sufficient for the small models.
 
 ## Phase 5 verification
 
@@ -473,6 +475,115 @@ Date: 2027-01-01 (Phase 0, updated for Phases 1-4)
     remain blocked on approved posts/labels/FinBERT scores as above.
 - Real inputs remain intentionally absent; see "Things not claimed".
 
+## Phase 6 read-only API decisions
+
+- **Scope and storage.** `src/cryptoverse/api/` is a read-only FastAPI layer
+  configured by the same `config/*.yaml` paths as the CLI. It reads stored
+  Parquet outputs and saved JSON XGBoost artifacts, never trains inside a
+  request and never mutates files. There is no database or background worker.
+  `make api` runs uvicorn with `CRYPTOVERSE_CONFIG=$(CONFIG)`; tests create an
+  app factory against temporary configs/directories.
+- **Endpoints and storage mapping.** `GET /health` reports liveness/version;
+  `GET /coins` lists configured coins and presence flags; `GET /prices` reads
+  `market_features.parquet` OHLCV rows; `GET /sentiment` reads stream columns
+  (`S`, `dS`, `D`, `A`, `S_plain`, `missing`, or `I_influencer`) from
+  `hourly_features.parquet`; `GET /features` prefers `hourly_features.parquet`
+  and otherwise falls back to setting-A `market_features.parquet` with
+  `complete=false`; `GET /experiments` scans result directories containing
+  `run_metadata.json`; `GET /experiments/{run_id}/results` prefers
+  `aggregate_metrics.parquet`, then `evaluation_aggregate.parquet`,
+  `evaluation_summary.parquet`, and finally `metrics.parquet`;
+  `GET /backtest/{run_id}` reads `backtest.parquet`.
+- **Response envelope and versions.** Every JSON response (including errors and
+  validation failures) carries `model_version` and UTC `last_updated`, with
+  matching `X-Model-Version` / `X-Last-Updated` headers. Generic data endpoints
+  report the package service version (`cryptoverse-research-<version>`);
+  experiment endpoints append the run git hash; `POST /predict` reports the
+  exact artifact identifier
+  `<run_id>:<model>:<setting>:seed<seed>:fold<fold>`. List responses also carry
+  `synthetic_demo`, `total`, `limit` and `offset`; `limit` is `1..1000`
+  (default 100), `offset >= 0`. All timestamps require an explicit timezone and
+  are normalized to UTC.
+- **Validation and errors.** Request schemas and query constraints use
+  Pydantic. Invalid coins/streams/ranges/limits/timestamps return `422` unless
+  Pydantic rejects first (also `422`); unknown or unsafe run ids return `404`;
+  absent stored tables/columns/model artifacts return `503` with a concrete
+  reason; rate-limit exhaustion returns `429` with `Retry-After`. Error bodies
+  keep the metadata envelope in `detail` form (`detail`, `model_version`,
+  `last_updated`). Run ids are restricted to a safe pattern and resolved inside
+  the configured results directory to prevent path traversal.
+- **Rate limiting.** Fixed-window in-memory limit per client IP configured by
+  `api.rate_limit_per_minute` (shipped default `120`). It resets on process
+  restart and is per-process only; a production deployment would need a shared
+  store or reverse-proxy limit. This is intentional for local research review.
+- **Saved model artifacts.** During `train`, every main (non-ablation,
+  non-variant) `xgboost` and `credsent_xgb` fold fit exports JSON boosters and
+  a manifest under
+  `<results_dir>/<run_id>/models/<model>__<setting>__<coin>__seed<seed>__fold<fold>/`:
+  `regressor.json`, optional `classifier.json` (absent for a degenerate
+  one-class training slice, where the manifest stores `base_rate`),
+  `manifest.json` (`artifact_format=cryptoverse-xgboost-v1`, feature names,
+  threshold, trained-until timestamp, split metadata). Baselines, SVR, neural
+  models and ablation variants are not exported. Existing runs created before
+  Phase 6 have no `models/` directory and `/predict` returns `503` until
+  retrained; no hidden retraining occurs.
+- **Prediction selection and features.** `POST /predict` body is
+  `{coin, hour, model?, setting?, run_id?}`. Defaults come from
+  `api.default_model` / `api.default_setting` (shipped `xgboost` / `A`);
+  `credsent_xgb` is accepted only with setting C. Counterfactual/invalid
+  model/setting/timezone input is rejected. The service selects the newest run
+  by `created_at_utc`, then highest fold, then highest seed among matching
+  manifests. Setting A reads the latest stored `market_features.parquet` row
+  at or before `hour`; settings B/C read `hourly_features.parquet`. It encodes
+  the stored row with the same `encode_setting_features` contract and the
+  manifest's feature names, rejects missing/null features, loads boosters with
+  XGBoost (no fitting), and returns `y_hat_return`, `p_up`,
+  `threshold`, `position = 1 if p_up > threshold else 0`, the actual
+  `feature_timestamp_utc`, `feature_source`, fold/seed and
+  `trained_until_utc`. If no stored feature row exists at or before `hour`, it
+  returns `503`; it never invents rows. The stored `hourly_features.parquet`
+  preview may use full-range regime cut-offs/beta as the CLI warns, so API
+  predictions are research-serving smoke checks, not deployment-grade causal
+  features.
+- **Synthetic transparency and secrets.** Responses include `synthetic_demo`
+  via the same `demo` path heuristic as reports plus per-run raw-dir metadata;
+  demo artifacts are never labelled real. API requests read no secrets; keys
+  stay in `.env` for ingestion/CLI only. The API has no authentication and
+  should stay bound to localhost for review.
+- **Dependencies and tests.** Added `httpx` to the `dev` extra for FastAPI
+  `TestClient`, wired `--extra api` into `make setup`, and documented
+  `make api`. Tests cover empty-data errors and metadata/OpenAPI, stored
+  prices/sentiment/features filters and pagination, feature fallback, saved
+  experiments/results/backtest and synthetic flags, rate limiting, end-to-end
+  train artifact export and `/predict` success/invalid/missing cases, plus a
+  guard proving requests never call training or mutate stored files.
+
+## Phase 6 verification
+
+- `make test` and `make lint` pass (102 tests), including Phase 6 API tests
+  (empty-data errors/metadata/OpenAPI, stored prices/sentiment/features
+  filters and pagination, feature fallback, experiments/results/backtest and
+  synthetic flags, rate limiting, and end-to-end saved-text/xgboost/credsent_xgb
+  artifact export with `/predict` success/default/invalid/missing cases and a
+  guard that requests never train or mutate files), plus Phase 5
+  artifact-export assertions. The only warnings are PyTorch's unrelated CUDA
+  capability notices.
+- Local smoke checks on ignored outputs:
+  - Real config: `phase6-btc-api` (`xgboost`, setting A, real BTC market data)
+    exports artifacts and serves `POST /predict` at `2026-12-31T23:00:00Z`
+    with `synthetic_demo=false`; `/prices`, `/features`, `/experiments`,
+    `/experiments/phase5-btc-real/results` and
+    `/backtest/phase5-btc-real` return stored data. `/sentiment` and setting
+    B/C predictions remain `503` because approved real posts/FinBERT scores
+    and `hourly_features.parquet` do not exist; the older pre-Phase-6
+    `phase5-btc-real` run has no saved models and returns `503` on `/predict`
+    until retrained.
+  - Demo config: `phase6-demo-api` (`xgboost`, setting A, clearly labelled
+    synthetic demo BTC data) exports artifacts and serves `POST /predict` with
+    `synthetic_demo=true`; `/prices` and the saved `phase5-demo-matrix`
+    results/backtest endpoints return demo data flagged synthetic. These are
+    pipeline smoke checks only and never research evidence.
+
 ## Things not claimed
 
 No research findings are claimed. Real bot labels, real FinBERT sentiment
@@ -484,5 +595,7 @@ starting guesses from the prompt. Phase 1 verified real Binance OHLCV
 ingestion and market feature generation; Phases 2-3 verify the social/news
 pipeline only with synthetic fixtures/demo data until approved real sources,
 labels and FinBERT dependencies are in place; Phase 4-5 verify models on real
-BTC setting A and synthetic demo BTC/ETH/SOL A/B/C. The FastAPI layer (Phase
-6) is not implemented.
+BTC setting A and synthetic demo BTC/ETH/SOL A/B/C. The Phase 6 FastAPI layer
+only serves stored outputs and saved-model smoke predictions (no production
+auth, persistent rate limiting or live data); it is not a deployed service
+and adds no research findings.

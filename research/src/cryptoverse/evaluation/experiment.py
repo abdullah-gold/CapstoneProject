@@ -21,6 +21,7 @@ from ..filtering.labelling import load_bot_labels
 from ..filtering.pipeline import filter_posts, raw_posts_frame
 from ..ingest.binance import binance_symbol
 from ..ingest.storage import read_raw_posts
+from ..models.base import Forecast
 from ..models.baselines import predict_arima, predict_naive
 from ..models.credsent_xgb import fit_predict_credsent_xgb
 from ..models.dl import NEURAL_MODELS, build_sequence_windows, fit_predict_neural
@@ -232,10 +233,12 @@ class ExperimentRunner:
         base_dir: Path,
         *,
         run_id: str | None = None,
+        model_export_dir: Path | None = None,
     ) -> None:
         self.config = config
         self.base_dir = Path(base_dir)
         self.run_id = run_id or new_run_id("phase5")
+        self.model_export_dir = Path(model_export_dir) if model_export_dir is not None else None
         self.bar_delta = pd.Timedelta(config.data.frequency)
         raw_dir = self.base_dir / config.data.raw_dir
         posts = read_raw_posts(raw_dir)
@@ -466,6 +469,63 @@ class ExperimentRunner:
         kept = frame.loc[valid].reset_index(drop=True)
         return windows[valid], kept
 
+    def _save_model_artifact(
+        self,
+        forecast: Forecast,
+        *,
+        model: str,
+        setting: str,
+        coin: str,
+        seed: int,
+        fold_index: int,
+        threshold: float,
+        train_frame: pd.DataFrame,
+    ) -> None:
+        """Persist a fitted XGBoost model artifact for read-only API inference."""
+        if self.model_export_dir is None or forecast.model_artifact is None:
+            return
+        artifact = forecast.model_artifact
+        feature_names = artifact.get("feature_names") or forecast.feature_names
+        regressor = artifact.get("regressor")
+        if not feature_names or regressor is None:
+            raise RuntimeError(f"incomplete model artifact for {model}/{setting}/{coin}")
+        artifact_dir = (
+            self.model_export_dir
+            / f"{model}__{setting}__{coin}__seed{int(seed)}__fold{int(fold_index)}"
+        )
+        artifact_dir.mkdir(parents=True, exist_ok=True)
+        regressor.get_booster().save_model(str(artifact_dir / "regressor.json"))
+        classifier = artifact.get("classifier")
+        classifier_file: str | None = None
+        if classifier is not None:
+            classifier_file = "classifier.json"
+            classifier.get_booster().save_model(str(artifact_dir / classifier_file))
+        trained_until: str | None = None
+        if "_timestamp" in train_frame.columns and len(train_frame):
+            latest = pd.to_datetime(train_frame["_timestamp"], utc=True).max()
+            if pd.notna(latest):
+                trained_until = format_utc(latest.to_pydatetime())
+        manifest = {
+            "artifact_format": "cryptoverse-xgboost-v1",
+            "run_id": self.run_id,
+            "model": model,
+            "setting": setting,
+            "coin": coin,
+            "seed": int(seed),
+            "fold": int(fold_index),
+            "feature_names": [str(name) for name in feature_names],
+            "threshold": float(threshold),
+            "regressor_file": "regressor.json",
+            "classifier_file": classifier_file,
+            "base_rate": artifact.get("base_rate"),
+            "trained_until_utc": trained_until,
+            "created_at_utc": format_utc(utc_now()),
+        }
+        (artifact_dir / "manifest.json").write_text(
+            json.dumps(_json_safe(manifest), indent=2, sort_keys=True) + "\n",
+            encoding="utf-8",
+        )
+
     def _predict_fold(
         self,
         model: str,
@@ -610,6 +670,18 @@ class ExperimentRunner:
                 self.config.backtest.fee,
                 self.config.backtest.default_slippage,
                 self.config.backtest.threshold_grid,
+            )
+
+        if model in {"xgboost", "credsent_xgb"} and variant is None:
+            self._save_model_artifact(
+                forecast,
+                model=model,
+                setting=setting,
+                coin=str(fold_data.train["coin"].iloc[0]),
+                seed=seed,
+                fold_index=int(fold_data.fold.index),
+                threshold=float(threshold),
+                train_frame=train_frame,
             )
 
         p_up = np.clip(np.asarray(forecast.p_up, dtype=float), 0.0, 1.0)

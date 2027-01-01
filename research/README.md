@@ -12,7 +12,7 @@ features or speed. No research findings are claimed yet; Phase 5 produces
 local walk-forward pipeline results and clearly labelled synthetic smoke
 results only.
 
-## Status: Phase 5 implementation complete (local verification)
+## Status: Phase 6 implementation complete (local verification)
 
 - **Phase 0:** scaffold, configuration, Pydantic schemas and tests.
 - **Phase 1:** Binance hourly OHLCV ingestion (resumable, idempotent, retries
@@ -39,6 +39,13 @@ results only.
   validation, settings A/B/C column definitions, walk-forward folds with an
   embargo, and leakage tests (no future features, finished-window beta,
   train-only cut-offs, temporal engagement snapshots).
+- **Phase 6:** read-only FastAPI layer (`GET /health`, `/coins`, `/prices`,
+  `/sentiment`, `/features`, `/experiments`, `/experiments/{run_id}/results`,
+  `/backtest/{run_id}`, and `POST /predict`) serving stored outputs and saved
+  XGBoost/CredSent-XGB artifacts with Pydantic validation, pagination,
+  OpenAPI docs, in-memory rate limiting and required `model_version` /
+  `last_updated` metadata on every response. `POST /predict` uses a saved
+  model artifact and stored features; no API request trains a model.
 
 Real Phase 2-3 collection and scoring are blocked on external inputs, so they
 are verified with clearly labelled synthetic fixtures only (see
@@ -55,7 +62,7 @@ are verified with clearly labelled synthetic fixtures only (see
   sentiment stage uses the lazy `--extra dl` transformers/FinBERT scorer and
   fails visibly if the model or inputs are absent.
 
-The Phase 6 read-only API remains to be implemented.
+The Phase 6 read-only API serves stored outputs only; see the Phase 6 API section below.
 
 ```text
 research/
@@ -74,7 +81,8 @@ research/
     evaluation/ walk_forward.py, metrics.py, backtest.py, dm_test.py,
                 ablation.py, experiment.py, report.py
     models/     base.py, baselines.py, ml.py, dl.py, credsent_xgb.py
-    api/ utils/
+    api/        main.py, schemas.py, service.py, dependencies.py, routes/
+    utils/
   scripts/  export_bot_label_sample.py, generate_demo_data.py
   tests/    notebooks/  Makefile  pyproject.toml
 ```
@@ -85,7 +93,7 @@ Requires `uv` (creates a Python 3.11 environment).
 
 ```bash
 cd research
-uv sync --extra dev --extra ml --extra dl
+uv sync --extra dev --extra ml --extra dl --extra api
 cp config/.env.example .env    # fill in only the keys you need; no secrets in code
 make test
 make lint
@@ -94,9 +102,9 @@ make lint
 Core dependencies include pandas, NumPy, DuckDB, PyArrow and scikit-learn for
 the filtering/bot model. Extras: `--extra ml` (XGBoost, statsmodels),
 `--extra dl` (PyTorch for LSTM/GRU/Transformer and transformers for FinBERT),
-`--extra api` (FastAPI, Phase 6). `make setup` installs `dev`, `ml` and `dl`.
-Neural models run on CPU with deterministic seeds and are small enough for
-local review.
+`--extra api` (FastAPI, uvicorn and HTTP test client dependencies used by the
+Phase 6 API). `make setup` installs `dev`, `ml`, `dl` and `api`. Neural models
+run on CPU with deterministic seeds and are small enough for local review.
 
 ## Quick start (Phase 1)
 
@@ -193,7 +201,8 @@ make eval CONFIG=config/demo.yaml ARGS="--run-id demo-btc-abc"
 ```
 
 Training requires `--extra ml` for baseline/XGBoost/SVR models and `--extra dl`
-(`torch`) for LSTM/GRU/Transformer; `make setup` installs `dev`, `ml` and `dl`.
+(`torch`) for LSTM/GRU/Transformer; `make setup` installs `dev`, `ml`, `dl`
+and `api`.
 
 ## Phase 5 models, backtest, ablations and report
 
@@ -219,6 +228,10 @@ Each run directory under `data/results/<run_id>/` (or the demo results path)
 gets `predictions.parquet`, `metrics.parquet`, `backtest.parquet`,
 `feature_importance.parquet`, `shap_values.parquet`, `run_metadata.json` and,
 with `--ablations`, `ablation_metrics.parquet` and `ablation_backtest.parquet`.
+Main `xgboost` and `credsent_xgb` training rows also export saved JSON model
+artifacts and manifests under `data/results/<run_id>/models/` for the read-only
+API; older runs without artifacts return a clear `503` on `POST /predict`
+until retrained, and no request trains a model.
 Backtests charge `fee + slippage` on every position change over the configured
 slippage grid and tune the long threshold on validation data inside each
 training fold. `report` writes `report.md`, `report.json` plus aggregate,
@@ -227,10 +240,69 @@ ablation and bot-filter summary tables. Synthetic demo reports carry a
 prominent synthetic warning; never cite them as research evidence. See
 `docs/decisions.md` for exact definitions and output schemas.
 
+## Phase 6 read-only API
+
+The read-only API serves stored research artifacts and saved model artifacts.
+It needs the API extra (`make setup` installs it) and never trains or writes
+data during a request:
+
+```bash
+make api
+# uvicorn on http://127.0.0.1:8000 ; interactive docs at /docs and /openapi.json
+
+# Review the clearly labelled synthetic demo paths instead (never research data):
+make api CONFIG=config/demo.yaml
+
+# Run API tests together with the rest of the suite:
+make test
+make lint
+```
+
+Endpoints:
+
+| Method | Path | Stored source / behavior |
+| --- | --- | --- |
+| `GET` | `/health` | Liveness and version metadata |
+| `GET` | `/coins` | Configured coins and whether market/hourly feature tables contain them |
+| `GET` | `/prices?coin=&start=&end=` | OHLCV rows from `market_features.parquet` |
+| `GET` | `/sentiment?coin=&stream=news\|crowd\|influencer&start=&end=` | Stream columns from `hourly_features.parquet` |
+| `GET` | `/features?coin=` | `hourly_features.parquet` when present, else setting-A `market_features.parquet` with `complete=false` |
+| `GET` | `/experiments` | Saved runs with `run_metadata.json`, newest first |
+| `GET` | `/experiments/{run_id}/results` | Saved aggregate metrics (or `metrics.parquet` fallback) and run summary |
+| `GET` | `/backtest/{run_id}` | Stored `backtest.parquet` rows for one run |
+| `POST` | `/predict` | Body `{coin, hour, model?, setting?, run_id?}`; uses the newest matching saved XGBoost/CredSent-XGB artifact and the latest stored feature row at or before `hour` |
+
+Response contract:
+
+- Every JSON response, including errors, includes `model_version` and a
+  UTC `last_updated` timestamp; headers `X-Model-Version` and
+  `X-Last-Updated` mirror this metadata. Experiment endpoints report the run git
+  hash in `model_version`; `/predict` reports the run/model/setting/seed/fold
+  artifact identifier.
+- Data, experiment and prediction responses include `synthetic_demo` to flag
+  clearly labelled demo paths; demo outputs must never be presented as real
+  research evidence.
+- List endpoints are paginated with `limit` (`1..1000`, default `100`) and
+  `offset` (`>=0`) and return `items`, `total`, `limit` and `offset`. All
+  query/path/body inputs are validated with Pydantic; timestamps must be
+  timezone-aware (UTC normalized).
+- Missing stored data or missing artifacts return `503` with a clear reason;
+  unknown run ids return `404`; invalid inputs return `422`; rapid repeated
+  requests return `429` with `Retry-After`. The in-memory per-client limit is
+  configured by `api.rate_limit_per_minute` (default `120`).
+- `POST /predict` defaults to `api.default_model` / `api.default_setting`
+  (`xgboost` / `A`), requires setting C for `credsent_xgb`, reads only stored
+  features and saved boosters, and never trains or mutates files. Baseline,
+  SVR, neural and ablation models are not exported as saved API artifacts.
+- API secrets remain only in `.env`; the API reads no secrets and exposes only
+  configured paths/settings and stored aggregates. See `docs/decisions.md` for
+  exact artifact layout, limitations and selection rules.
+
 ## Configuration
 
 - `config/config.yaml` — all parameters (assets, frequency, filtering, regime,
-  walk-forward, backtest, model defaults, source retry/rate-limit settings).
+  walk-forward, backtest, model defaults, API rate limit/defaults, source
+  retry/rate-limit settings).
   Starting values are placeholders, not findings; tune only on validation data
   inside each training fold.
 - `config/source_trust.yaml` — source trust tiers and approved feed/subreddit
@@ -258,7 +330,7 @@ Pydantic models in `src/cryptoverse/schemas.py` enforce the contract:
 ```text
 make test          # pytest
 make lint          # ruff check src tests
-make setup         # uv sync --extra dev --extra ml --extra dl
+make setup         # uv sync --extra dev --extra ml --extra dl --extra api
 make ingest        # Phase 1-2: Binance + optional news/Reddit/X ingestion
 make features      # Phase 1/3: market features and preview hourly_features
 make export-labels # Phase 2: export bot-labelling sample CSV
@@ -267,6 +339,7 @@ make sentiment     # Phase 2: FinBERT and credibility weights
 make train         # Phase 4-5: walk-forward matrix, DL, CredSent-XGB, --ablations
 make eval          # Phase 4-5: summary + seed mean/std aggregates
 make report        # Phase 5: report.md/report.json and all summary tables
+make api           # Phase 6: read-only FastAPI server (pass CONFIG=... to select config)
 ```
 
 The stage targets call `python -m cryptoverse.cli <stage> --config
@@ -285,3 +358,6 @@ config/config.yaml $(ARGS)`. Pass `--run-id <id>` to select a saved run for
 - Raw post text is data, never instructions. Never put secrets in config files,
   notebooks or git.
 - For any public release, publish only post IDs, aggregated features and code.
+- The Phase 6 API is a local read-only research interface with no
+  authentication. Do not expose it to an untrusted network without adding
+  deployment-grade auth, persistent rate limiting and access controls.

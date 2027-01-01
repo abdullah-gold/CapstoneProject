@@ -21,3 +21,5 @@ class Forecast:
     # Exact TreeSHAP test-set contributions (n_test, n_features) for tree models.
     feature_names: list[str] | None = None
     shap_values: np.ndarray | None = None
+    # Fitted objects for optional model-artifact export (never serialized into metadata).
+    model_artifact: dict[str, Any] | None = None

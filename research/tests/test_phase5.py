@@ -175,6 +175,18 @@ def test_end_to_end_phase5_cli_report_and_ablations(tmp_path: Path) -> None:
     assert {"net_return", "sharpe", "max_drawdown", "win_rate", "trade_count"}.issubset(
         backtests.columns
     )
+    manifest_files = sorted((run_dir / "models").glob("*/manifest.json"))
+    manifests = [json.loads(path.read_text(encoding="utf-8")) for path in manifest_files]
+    assert manifests
+    assert {item["model"] for item in manifests} == {"xgboost", "credsent_xgb"}
+    assert {item["setting"] for item in manifests if item["model"] == "xgboost"} == {"A", "B", "C"}
+    assert {item["setting"] for item in manifests if item["model"] == "credsent_xgb"} == {"C"}
+    assert all(item["artifact_format"] == "cryptoverse-xgboost-v1" for item in manifests)
+    assert all(item["feature_names"] for item in manifests)
+    assert all(
+        (path.parent / item["regressor_file"]).exists()
+        for path, item in zip(manifest_files, manifests, strict=True)
+    )
 
     assert (
         cli_main(["eval", "--config", str(config_path), "--run-id", "phase5-e2e"]) == 0

@@ -211,6 +211,14 @@ class ModelsConfig(ConfigModel):
         return values
 
 
+class ApiConfig(ConfigModel):
+    """Read-only API settings. Rate limiting is in-memory per client IP."""
+
+    rate_limit_per_minute: PositiveInt = 120
+    default_model: Literal["xgboost", "credsent_xgb"] = "xgboost"
+    default_setting: Literal["A", "B", "C"] = "A"
+
+
 class AppConfig(ConfigModel):
     project: ProjectConfig
     trust_file: str
@@ -225,6 +233,7 @@ class AppConfig(ConfigModel):
     walk_forward: WalkForwardConfig
     backtest: BacktestConfig
     models: ModelsConfig
+    api: ApiConfig = Field(default_factory=ApiConfig)
 
 
 class NewsTiersConfig(ConfigModel):

@@ -220,3 +220,21 @@ One row per run/model/setting/coin/seed and `segment` (`overall`, `bull`,
 Empty segments retain `n = 0` with null metrics. `run_metadata.json` stores
 run id, creation time, git state, seed, model/setting/coin selections, config
 snapshot, skipped combinations with reasons, and per-fold details.
+
+## API response envelope
+
+Read-only API responses (`src/cryptoverse/api/schemas.py`) wrap stored rows with:
+
+| Field | Type | Definition |
+| --- | --- | --- |
+| `model_version` | string | Serving/run/artifact version identifier |
+| `last_updated` | datetime (UTC) | Timestamp of the served data/artifact or response |
+| `synthetic_demo` | boolean | True when demo paths/run metadata identify synthetic data (data, experiment and prediction endpoints) |
+| `items` | array | Page of records (list endpoints) |
+| `total` | integer >= 0 | Total matching records before pagination |
+| `limit` | integer 1..1000 | Requested page size |
+| `offset` | integer >= 0 | Requested page offset |
+
+Errors keep `model_version`, `last_updated` and a `detail` field. Endpoint-specific
+payloads (`coin`, `stream`, `source`, `complete`, run metadata summary, prediction
+fields) are documented in the OpenAPI schema at `/openapi.json` and `/docs`.
