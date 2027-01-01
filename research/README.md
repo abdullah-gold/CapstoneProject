@@ -8,9 +8,11 @@ influencers (X).
 The research question: does the credibility-weighted sentiment signal improve
 forecasts over (A) market data only and (B) market data plus plain average
 sentiment? Correctness, reproducibility and zero data leakage matter more than
-features or speed. No results are claimed yet.
+features or speed. No research findings are claimed yet; Phase 4 produces
+local walk-forward pipeline results and clearly labelled synthetic smoke
+results only.
 
-## Status: Phase 3 implementation complete (synthetic verification)
+## Status: Phase 4 implementation complete (local verification)
 
 - **Phase 0:** scaffold, configuration, Pydantic schemas and tests.
 - **Phase 1:** Binance hourly OHLCV ingestion (resumable, idempotent, retries
@@ -43,8 +45,8 @@ are verified with clearly labelled synthetic fixtures only (see
 - The optional FinBERT dependencies (`--extra dl`) are not installed and the
   model is loaded lazily; `sentiment` fails visibly until they are installed.
 
-Later phases (models, walk-forward evaluation, backtests, ablations and API)
-remain to be implemented.
+Phase 5 (LSTM/GRU/Transformer, CredSent-XGB, ablation, Diebold-Mariano,
+backtest and report) and the API remain to be implemented.
 
 ```text
 research/
@@ -60,8 +62,9 @@ research/
     sentiment/  finbert.py, weights.py, pipeline.py, stream_features.py,
                 influencer_signal.py
     regime/     regime.py
-    evaluation/ walk_forward.py
-    models/ api/ utils/
+    evaluation/ walk_forward.py, metrics.py, experiment.py
+    models/     base.py, baselines.py, ml.py
+    api/ utils/
   scripts/  export_bot_label_sample.py, generate_demo_data.py
   tests/    notebooks/  Makefile  pyproject.toml
 ```
@@ -72,9 +75,9 @@ Requires `uv` (creates a Python 3.11 environment).
 
 ```bash
 cd research
-uv sync --extra dev
+uv sync --extra dev --extra ml
 # For real FinBERT inference only:
-# uv sync --extra dev --extra dl
+# uv sync --extra dev --extra ml --extra dl
 cp config/.env.example .env    # fill in only the keys you need; no secrets in code
 make test
 make lint
@@ -149,6 +152,38 @@ be reported as research evidence**; real FinBERT and real labels remain
 required for actual results. You can also run stages against these paths with
 `make features CONFIG=config/demo.yaml`.
 
+## Phase 4 models and walk-forward evaluation
+
+`make train` runs the walk-forward experiment matrix and writes results under
+`data/results/<run_id>/`. Models are `naive`, `arima`, `xgboost` and `svr`;
+settings are `A`, `B`, `C`; coins default to `data.coins` in the config.
+Filtering, bot model, regime cut-offs and influencer beta are refit per
+training fold; SVR scalers and validation slices never see test rows; ARIMA
+order is selected by AIC on the training fold only.
+
+```bash
+# Example: BTC, all models, settings A and B (XGBoost/SVR run A and B;
+# setting-independent naive/ARIMA baselines are reported once under A)
+make train ARGS="--coin BTC --settings A,B --models naive,arima,xgboost,svr"
+
+# Build the summary table for the latest run (or pass --run-id <id>)
+make eval
+```
+
+With the shipped real config, raw social/news posts, hand labels and FinBERT
+scores are still absent, so settings B/C are skipped visibly and recorded in
+`run_metadata.json`; setting A runs on the real BTC market data. The synthetic
+demo config can exercise A/B/C end to end (never cite it as research evidence):
+
+```bash
+.venv/bin/python scripts/generate_demo_data.py
+make train CONFIG=config/demo.yaml ARGS="--coin BTC --settings A,B,C --run-id demo-btc-abc"
+make eval CONFIG=config/demo.yaml ARGS="--run-id demo-btc-abc"
+```
+
+Training requires the `ml` extra (`xgboost` and `statsmodels`); `make setup`
+installs `dev` and `ml`.
+
 ## Configuration
 
 - `config/config.yaml` — all parameters (assets, frequency, filtering, regime,
@@ -180,20 +215,19 @@ Pydantic models in `src/cryptoverse/schemas.py` enforce the contract:
 ```text
 make test          # pytest
 make lint          # ruff check src tests
-make setup         # uv sync --extra dev
+make setup         # uv sync --extra dev --extra ml
 make ingest        # Phase 1-2: Binance + optional news/Reddit/X ingestion
 make features      # Phase 1/3: market features and preview hourly_features
 make export-labels # Phase 2: export bot-labelling sample CSV
 make filter        # Phase 2: hard filter, duplicate clustering, bot model
 make sentiment     # Phase 2: FinBERT and credibility weights
-make train         # Phase 4-5: models (not implemented yet)
-make eval          # Phase 4-5: walk-forward metrics, backtest, DM test, ablations
-make report        # Phase 5: report outputs
+make train         # Phase 4: walk-forward baselines, XGBoost, SVR
+make eval          # Phase 4: summary table from a saved run
+make report        # Phase 5: report outputs (not implemented yet)
 ```
 
 The stage targets call `python -m cryptoverse.cli <stage> --config
-config/config.yaml $(ARGS)`. Stages not reached yet (`train`, `eval`, `report`)
-report that they are not implemented.
+config/config.yaml $(ARGS)`. `report` is not implemented yet.
 
 ## Compliance and data handling
 

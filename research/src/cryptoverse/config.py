@@ -148,6 +148,7 @@ class BacktestConfig(ConfigModel):
 
 class XGBoostConfig(ConfigModel):
     max_depth: PositiveInt
+    n_estimators: PositiveInt = 500
     learning_rate: float = Field(gt=0, le=1)
     subsample: float = Field(gt=0, le=1)
     colsample_bytree: float = Field(gt=0, le=1)
@@ -169,8 +170,25 @@ class DLConfig(ConfigModel):
 class ModelsConfig(ConfigModel):
     neural_seeds: PositiveInt
     base_seed: int
+    validation_fraction: float = Field(default=0.15, gt=0, lt=0.5)
+    svr_c_grid: list[float] = Field(default_factory=lambda: [0.1, 1.0, 10.0])
+    svr_epsilon_grid: list[float] = Field(default_factory=lambda: [0.001, 0.01])
     xgboost: XGBoostConfig
     dl: DLConfig
+
+    @field_validator("svr_c_grid")
+    @classmethod
+    def svr_c_positive(cls, values: list[float]) -> list[float]:
+        if not values or any(value <= 0 for value in values):
+            raise ValueError("svr_c_grid must contain positive values")
+        return values
+
+    @field_validator("svr_epsilon_grid")
+    @classmethod
+    def svr_epsilon_nonnegative(cls, values: list[float]) -> list[float]:
+        if not values or any(value < 0 for value in values):
+            raise ValueError("svr_epsilon_grid must contain non-negative values")
+        return values
 
 
 class AppConfig(ConfigModel):

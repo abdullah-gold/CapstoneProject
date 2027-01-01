@@ -6,7 +6,7 @@ ARGS ?=
 .PHONY: setup test lint format ingest export-labels filter sentiment features train eval report clean
 
 setup:
-	$(UV) sync --extra dev
+	$(UV) sync --extra dev --extra ml
 
 test:
 	$(PYTHON) -m pytest

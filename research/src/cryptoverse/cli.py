@@ -16,6 +16,12 @@ import pandas as pd
 from dotenv import load_dotenv
 
 from .config import AppConfig, load_config, load_influencers, load_source_trust
+from .evaluation.experiment import (
+    SUPPORTED_MODELS,
+    ExperimentRunner,
+    summarize_metrics,
+    write_run_results,
+)
 from .features.build_table import (
     HOURLY_FEATURES_FILENAME,
     build_feature_table,
@@ -75,6 +81,18 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--samples", type=int, default=1000, help="rows for export-labels")
     parser.add_argument("--export", help="output CSV path for export-labels")
     parser.add_argument("--labels", help="bot labels CSV path (default: data/labels/bot_labels.csv)")
+    parser.add_argument(
+        "--models",
+        action="append",
+        help=f"model(s) for train; may be repeated or comma-separated ({', '.join(SUPPORTED_MODELS)})",
+    )
+    parser.add_argument(
+        "--settings",
+        action="append",
+        help="feature setting(s) for train; may be repeated or comma-separated (A, B, C)",
+    )
+    parser.add_argument("--seed", type=int, help="random seed (default: models.base_seed from config)")
+    parser.add_argument("--run-id", help="run id for train/run selector for eval")
     return parser
 
 
@@ -341,6 +359,92 @@ def _run_features(config: AppConfig, base_dir: Path, args: argparse.Namespace) -
     return 0
 
 
+def _flatten_options(values: list[str] | None, name: str) -> list[str]:
+    if not values:
+        return []
+    result: list[str] = []
+    for value in values:
+        for item in value.split(","):
+            stripped = item.strip()
+            if stripped:
+                result.append(stripped)
+    if not result:
+        raise ValueError(f"--{name} must not be empty")
+    return list(dict.fromkeys(result))
+
+
+def _run_train(config: AppConfig, base_dir: Path, args: argparse.Namespace) -> int:
+    coins = _selected_coins(config, args.coin)
+    models = _flatten_options(args.models, "models") or list(SUPPORTED_MODELS)
+    settings = _flatten_options(args.settings, "settings") or ["A", "B", "C"]
+    seed = config.models.base_seed if args.seed is None else int(args.seed)
+    run_id = args.run_id or new_run_id("phase4")
+    logger = get_logger("cryptoverse.cli.train", run_id=run_id)
+    logger.info(
+        "running walk-forward experiments for coins=%s models=%s settings=%s seed=%s",
+        ",".join(coins),
+        ",".join(models),
+        ",".join(settings),
+        seed,
+    )
+    runner = ExperimentRunner(config, base_dir, run_id=run_id)
+    results, skipped = runner.run_matrix(
+        models=models,
+        settings=settings,
+        coins=coins,
+        seed=seed,
+    )
+    run_dir = write_run_results(
+        results,
+        run_id=run_id,
+        config=config,
+        base_dir=base_dir,
+        skipped=skipped,
+        models=models,
+        settings=settings,
+        coins=coins,
+        seed=seed,
+    )
+    print(f"run_id={run_id}")
+    for item in skipped:
+        print(
+            f"SKIPPED {item['coin']} model={item['model']} setting={item['setting']}: {item['reason']}",
+            file=sys.stderr,
+        )
+    summary = summarize_metrics(pd.concat([result.metrics for result in results], ignore_index=True))
+    print(summary.to_string(index=False))
+    print(f"wrote predictions and metrics to {run_dir}")
+    return 0
+
+
+def _run_eval(config: AppConfig, base_dir: Path, args: argparse.Namespace) -> int:
+    results_root = base_dir / config.data.results_dir
+    if args.run_id:
+        run_dir = results_root / args.run_id
+    else:
+        candidates = sorted(
+            (path for path in results_root.glob("*") if (path / "metrics.parquet").exists()),
+            key=lambda path: path.name,
+        ) if results_root.exists() else []
+        if not candidates:
+            raise FileNotFoundError(
+                f"no saved run with metrics.parquet under {results_root}; run the train stage first"
+            )
+        run_dir = candidates[-1]
+    metrics_path = run_dir / "metrics.parquet"
+    if not metrics_path.exists():
+        raise FileNotFoundError(f"metrics not found: {metrics_path}; run the train stage first")
+    metric_frame = pd.read_parquet(metrics_path)
+    summary = summarize_metrics(metric_frame)
+    output_path = run_dir / "evaluation_summary.parquet"
+    summary.to_parquet(output_path, index=False)
+    summary.to_csv(run_dir / "evaluation_summary.csv", index=False)
+    print(f"run_id={run_dir.name}")
+    print(summary.to_string(index=False))
+    print(f"wrote evaluation summary to {output_path}")
+    return 0
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     configure_logging()
@@ -358,6 +462,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _run_sentiment(config, base_dir, args)
     if args.stage == "features":
         return _run_features(config, base_dir, args)
+    if args.stage == "train":
+        return _run_train(config, base_dir, args)
+    if args.stage == "eval":
+        return _run_eval(config, base_dir, args)
 
     print(f"stage '{args.stage}' is not implemented yet (later phase)", file=sys.stderr)
     return 1

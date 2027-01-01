@@ -1,6 +1,6 @@
 # Decisions and assumptions
 
-Date: 2027-01-01 (Phase 0, updated for Phases 1-3)
+Date: 2027-01-01 (Phase 0, updated for Phases 1-4)
 
 ## Scope decisions
 
@@ -261,10 +261,10 @@ Date: 2027-01-01 (Phase 0, updated for Phases 1-3)
 - **Walk-forward.** Expanding training windows with fixed-length test windows
   and `embargo_bars`; every fold enforces
   `max(train) + embargo < min(test)` and there is no random splitting.
-- **Still pending in the leakage acceptance list.** Scaler fitting, ARIMA order
-  selection and bot-model fold training are part of the model/evaluation
-  phases (Phases 4-5), so their train-only tests are not claimed yet. Phase 3
-  verifies train-only regime cut-offs and beta, and no-future feature tests.
+- **Leakage acceptance status after Phase 4.** Phase 3 verified train-only
+  regime cut-offs and beta plus no-future feature tests; Phase 4 adds
+  train-only tests for SVR scaler/validation fitting, ARIMA order/forecast
+  selection and bot-label fold cutoffs (see `test_scalers_and_cutoffs_fit_on_train`).
 - **Synthetic demo.** `scripts/generate_demo_data.py` writes clearly labelled
   synthetic data only under ignored `data/demo/` using separate `demo*` configs
   and a deterministic lexicon stand-in scorer. It is for local review and must
@@ -285,11 +285,93 @@ Date: 2027-01-01 (Phase 0, updated for Phases 1-3)
   real `data/processed/hourly_features.parquet` is not generated until Phase 2
   approved sources and FinBERT labels/scores exist.
 
+## Phase 4 model and evaluation decisions
+
+- **Models and baselines.** Phase 4 implements `naive`, `arima`, `xgboost` and
+  `svr`. Naive predicts next-hour return `0` and uses the previous completed
+  bar direction (`sign(return_lag_1)`) as `p_up` in `{0, 1}`. ARIMA and naive
+  are setting-independent, so they are reported once under setting A and the
+  skipped setting labels are recorded in metadata. XGBoost and SVR run under
+  every selected setting (A, B, C).
+- **ARIMA.** Orders `(p, d, q)` are chosen by AIC over a small deterministic
+  grid (`d in {0, 1}`, `p, q in {0, 1, 2}`, `p + q <= 2`) fit only on the
+  training fold's target returns; the chosen model is refit per fold and
+  forecast from the training fold end through the embargo and test timestamps.
+  Test features/targets are not passed to fitting. Forecasting several steps
+  ahead means the embargo gap is included in the forecast horizon.
+- **Training validation slice.** XGBoost early stopping and SVR hyperparameter
+  selection use the last chronological `models.validation_fraction` (default
+  0.15) of each training fold; no random split touches test data. The final
+  SVR scaler and model are then refit on the whole training fold (fit +
+  validation slice). XGBoost config now includes `n_estimators` as an upper
+  bound (500) with `early_stopping_rounds` deciding the actual tree count.
+  SVR uses RBF kernel, standardized inputs, and the configurable small grids
+  `models.svr_c_grid` / `models.svr_epsilon_grid`. `p_up` for SVR is the
+  forecast sign. XGBoost fits both a squared-error regressor and, when both
+  training classes exist, a binary logistic classifier; the classifier's
+  positive probability is stored as `p_up` (degenerate single-class training
+  falls back to the observed base rate).
+- **Fold-causal pipeline.** For settings B/C each fold refits the bot model
+  only on labels for posts published before the training bar closes
+  (`timestamp_utc < train_end + 1h`), refits regime cut-offs and influencer
+  beta using `fold.train_end`, and builds the feature table for that fold.
+  FinBERT/lexicon sentiment probabilities are text-only precomputed scores
+  reused from `scored_posts.parquet`; credibility weights are recomputed each
+  fold from the fold-specific filter output. Duplicate clustering remains the
+  Phase 2 deterministic per-stream procedure.
+- **Fold selection.** A final partial walk-forward test window may contain
+  only bars whose next bar (target) does not exist yet; folds with zero usable
+  training or test target rows are logged and skipped rather than raising.
+- **Metrics.** `metrics(y_true, y_hat, regime)` returns overall plus `bull`,
+  `bear` and `high-vol` rows with `n`, MAE, RMSE, SMAPE and directional
+  accuracy. SMAPE is `100 * mean(2|y_hat-y| / (|y| + |y_hat|))` with `0` for
+  exact zero pairs; a constant zero forecast therefore has SMAPE 200%.
+  Directional accuracy compares `sign(y_hat_return > 0)` with
+  `(y_true_return > 0)`. Empty regimes are kept with `n = 0` and null metrics.
+- **Outputs.** `train` writes `predictions.parquet`, `metrics.parquet` and
+  `run_metadata.json` under `data/results/<run_id>/`. Metadata records run id,
+  UTC timestamp, git hash, dirty flag, seed, config snapshot, skipped
+  combinations/reasons and per-fold model details. `eval` reads a run's
+  `metrics.parquet` and writes a wide per-run summary to
+  `evaluation_summary.parquet` and `.csv`. All outputs stay under ignored
+  `data/` paths.
+- **Missing inputs are visible.** When raw posts, hand labels or scored posts
+  are absent, settings B/C are skipped with the reason printed and stored in
+  `run_metadata.json`; setting A still runs on market data. If no selected
+  combination can run, the CLI fails.
+- **Acceptance status.** Real local BTC market data produces Phase 4 results
+  for setting A. Real BTC setting B is blocked on approved social/news
+  collection, hand-labelled bot data and FinBERT scoring; only the clearly
+  labelled synthetic demo (`data/demo/`) runs BTC A/B/C end to end as a smoke
+  check. Neither is a research finding, and both stay out of git.
+- **Tests.** Phase 4 adds tests for metric values/segmentation, naive and
+  ARIMA train-only behavior, SVR scaler/validation-split training-fold
+  fitting, regime cut-off and bot-label cutoffs, seed reproducibility, embargo
+  in walk-forward folds and an end-to-end synthetic CLI run for XGBoost
+  settings A/B/C including saved result files and the eval summary.
+
+## Phase 4 verification
+
+- `make test` and `make lint` pass (82 tests). Tests cover metric values and
+  regime segmentation, naive and ARIMA train-only fitting, validation-split
+  and SVR scaler training-fold fitting, regime cut-off and bot-label cutoffs,
+  seed reproducibility, embargoed walk-forward folds, and an end-to-end CLI
+  run on a synthetic fixture producing settings A/B/C XGBoost results files
+  and an evaluation summary.
+- Local acceptance outputs (ignored by git under `data/results/` and
+  `data/demo/results/`): real BTC market data under setting A for all models;
+  synthetic demo BTC under settings A, B and C. Real BTC setting B could not
+  be run because raw approved news/crowd posts, hand labels and FinBERT scores
+  do not exist yet; it is skipped visibly rather than filled with synthetic
+  values. The demo run is a smoke check only and never research evidence.
+
 ## Things not claimed
 
-No model results, evaluation metrics, real bot labels, real sentiment scores
-or API behaviour are claimed yet. All thresholds and model parameters remain
-starting guesses from the prompt. Phase 1 verified real Binance OHLCV
-ingestion and market feature generation; Phase 2-3 verify the pipeline only
-with synthetic fixtures/demo data until approved real sources, labels and
-FinBERT dependencies are in place.
+No research findings are claimed. Real bot labels, real sentiment scores,
+real BTC settings B/C results, backtests, Diebold-Mariano tests, ablations,
+DL models, CredSent-XGB, report and API behaviour are not claimed yet. All
+thresholds and model parameters remain starting guesses from the prompt.
+Phase 1 verified real Binance OHLCV ingestion and market feature generation;
+Phase 2-3 verify the social/news pipeline only with synthetic fixtures/demo
+data until approved real sources, labels and FinBERT dependencies are in
+place; Phase 4 verifies models on real BTC setting A and synthetic demo A/B/C.

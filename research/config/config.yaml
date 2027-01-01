@@ -101,8 +101,12 @@ backtest:
 models:
   neural_seeds: 5
   base_seed: 42
+  validation_fraction: 0.15 # last slice of each training fold used for early stopping / SVR tuning
+  svr_c_grid: [0.1, 1.0, 10.0]
+  svr_epsilon_grid: [0.001, 0.01]
   xgboost:
     max_depth: 4 # tuning range 3 to 6
+    n_estimators: 500 # upper bound; early stopping picks the actual count
     learning_rate: 0.05
     subsample: 0.8
     colsample_bytree: 0.8

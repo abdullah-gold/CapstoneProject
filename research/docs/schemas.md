@@ -197,3 +197,26 @@ Phase 3 for stream features:
    for bar `t`.
 6. Engagement uses only snapshots taken at or before prediction time; missing
    snapshots use engagement factor 1 and record the limitation.
+
+## metrics
+
+One row per run/model/setting/coin/seed and `segment` (`overall`, `bull`,
+`bear`, `high-vol`). Written to `data/results/<run_id>/metrics.parquet`.
+
+| Field | Type | Definition |
+| --- | --- | --- |
+| `run_id` | string | Run identifier linking to metadata |
+| `model` | string | `naive`, `arima`, `svr`, `xgboost` (later `credsent_xgb` etc.) |
+| `setting` | `A \| B \| C` | Input setting |
+| `coin` | string | Asset symbol |
+| `seed` | integer | Run seed |
+| `segment` | string | `overall`, `bull`, `bear` or `high-vol` |
+| `n` | integer >= 0 | Number of test predictions in the segment |
+| `mae` | float or null | Mean absolute error of return forecast |
+| `rmse` | float or null | Root mean squared error of return forecast |
+| `smape` | float or null | Symmetric MAPE in percent (see data dictionary) |
+| `directional_accuracy` | float or null | Sign agreement between forecast and actual return |
+
+Empty segments retain `n = 0` with null metrics. `run_metadata.json` stores
+run id, creation time, git state, seed, model/setting/coin selections, config
+snapshot, skipped combinations with reasons, and per-fold details.

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
+import numpy as np
 import pandas as pd
 
 from .market_features import RETURN_LAGS, market_feature_columns
@@ -75,3 +76,39 @@ def select_setting_features(
     if missing:
         raise ValueError(f"feature table is missing setting {setting} columns: {missing}")
     return table[list(columns)].copy()
+
+
+# Deterministic numeric encoding for the model design matrix. Interactions are
+# already separate columns, so this code only identifies the regime category.
+REGIME_CODES = {"bear": 0.0, "bull": 1.0, "high-vol": 2.0}
+
+
+def encode_setting_features(
+    table: pd.DataFrame,
+    setting: str,
+    *,
+    return_lags: Sequence[int] = RETURN_LAGS,
+    include_influencer: bool = True,
+) -> pd.DataFrame:
+    """Return a finite numeric design matrix for the requested setting."""
+    frame = select_setting_features(
+        table,
+        setting,
+        return_lags=return_lags,
+        include_influencer=include_influencer,
+    )
+    if "regime" in frame.columns:
+        regimes = frame["regime"].astype(str)
+        unknown = sorted(set(regimes) - set(REGIME_CODES))
+        if unknown:
+            raise ValueError(f"unknown regime labels in feature table: {unknown}")
+        frame["regime"] = regimes.map(REGIME_CODES).astype(float)
+    for column in frame.columns:
+        if frame[column].dtype == bool:
+            frame[column] = frame[column].astype(float)
+        else:
+            frame[column] = pd.to_numeric(frame[column], errors="raise").astype(float)
+        if frame[column].isna().any() or not np.isfinite(frame[column].to_numpy()).all():
+            raise ValueError(f"model feature {column!r} contains null or non-finite values")
+    return frame.astype(float)
+

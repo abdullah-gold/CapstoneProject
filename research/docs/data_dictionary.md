@@ -116,7 +116,15 @@ subreddit value with fallback to `crowd.default`, influencer by
 ## Evaluation terms
 
 - `y_true_return`, `y_hat_return`: true and predicted next-hour log return.
-- `p_up`: model probability of upward direction.
+- `p_up`: model probability of upward direction (for SVR/naive/ARIMA this is
+  the forecast sign in `{0, 1}`; for XGBoost it is the classifier probability).
+- `MAE`: `mean(|y_hat - y_true|)`.
+- `RMSE`: `sqrt(mean((y_hat - y_true)^2))`.
+- `SMAPE`: `100 * mean(2 * |y_hat - y_true| / (|y_true| + |y_hat|))`, with 0
+  when both values are zero; a zero forecast gives 200% when `y_true != 0`.
+- `directional_accuracy`: share of rows where `(y_hat > 0)` equals
+  `(y_true > 0)`.
+- Regime segments use the feature-table `regime` label for each test bar.
 - `net return per bar`: `position(t - 1) * r(t) - cost * abs(position(t) - position(t - 1))`.
 - Costs: fee `0.001` per trade, default slippage `0.0005`; sensitivity grid
   `[0, 0.0005, 0.001, 0.002]`.
