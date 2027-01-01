@@ -61,16 +61,33 @@ class BinanceSourceConfig(ConfigModel):
 
 class NewsSourceConfig(ConfigModel):
     enabled: bool = True
+    request_timeout_seconds: PositiveInt = 30
+    max_retries: int = Field(default=5, ge=0)
+    backoff_base_seconds: float = Field(default=0.5, gt=0)
+    backoff_max_seconds: float = Field(default=30.0, gt=0)
 
 
 class RedditSourceConfig(ConfigModel):
     enabled: bool = True
     subreddits: list[str] = Field(default_factory=list)
+    base_url: str = "https://oauth.reddit.com"
+    token_url: str = "https://www.reddit.com/api/v1/access_token"
+    request_timeout_seconds: PositiveInt = 30
+    max_requests_per_minute: PositiveInt = 60
+    max_retries: int = Field(default=5, ge=0)
+    backoff_base_seconds: float = Field(default=0.5, gt=0)
+    backoff_max_seconds: float = Field(default=30.0, gt=0)
+    user_cache_file: str = "reddit_users.json"
+    language: Literal["en"] = "en"
 
 
 class InfluencerSourceConfig(ConfigModel):
     enabled: bool = False
     platform: Literal["x"] = "x"
+    base_url: str = "https://api.x.com/2"
+    max_results_per_request: int = Field(default=100, ge=1, le=100)
+    request_timeout_seconds: PositiveInt = 30
+    budget_file: str = "x_budget_usage.json"
 
 
 class SourcesConfig(ConfigModel):
@@ -182,6 +199,7 @@ class FeedConfig(ConfigModel):
     url: str
     tier: Literal["tier_1", "tier_2"]
     enabled: bool = True
+    language: Literal["en"] = "en"
 
 
 class CrowdTrustConfig(ConfigModel):

@@ -23,7 +23,7 @@ reason in `docs/decisions.md`.
 | --- | --- | --- | --- |
 | `raw_klines` | JSONL | `data/raw/binance/<coin>/<YYYY-MM-DD>.jsonl` | Append-only; daily file by UTC open time |
 | `market_features` | Parquet | `data/processed/market_features.parquet` | Phase 1 subset of `hourly_features` |
-| `raw_posts` | JSONL | `data/raw/<source>/<YYYY-MM-DD>.jsonl` | Append-only, never edited |
+| `raw_posts` | JSONL | `data/raw/<source>/<YYYY-MM-DD>.jsonl` | Append-only, never edited; `<source>` is `news`, `crowd` or `influencer`, day is UTC publish day |
 | `filtered_posts` | Parquet | `data/processed/filtered_posts.parquet` | One row per raw post |
 | `scored_posts` | Parquet | `data/processed/scored_posts.parquet` | One row per raw post |
 | `hourly_features` | Parquet | `data/processed/hourly_features.parquet` | One row per coin and hour |
@@ -51,8 +51,8 @@ computation.
 ## raw_posts
 
 One raw post or article. Columns marked `*` extend the base prompt schema:
-collection time is required by section 19, and Reddit fields are required by
-Part C section 22.
+collection time is required by section 19, and Reddit/X fields are required by
+Part C sections 22-23 and the bot feature list.
 
 | Field | Type | Null | Definition |
 | --- | --- | --- | --- |
@@ -65,6 +65,7 @@ Part C section 22.
 | `author_id` | string | no | Author or outlet identifier from the source |
 | `account_created_utc` | datetime (UTC) | yes | Account creation time if the platform provides it |
 | `followers` | integer >= 0 | yes | Follower count (X); absent for Reddit |
+| `following` | integer >= 0 | yes | Following count (X) for the follower/following ratio `*` |
 | `karma` | integer >= 0 | yes | Reddit author karma `*` |
 | `subreddit` | string | yes | Reddit subreddit `*` |
 | `engagement` | object | no | `{likes, reposts, replies}` counts as collected |
@@ -74,10 +75,29 @@ Part C section 22.
 | `collected_at_utc` | datetime (UTC) | no | When the record was collected `*` |
 
 `engagement` columns: `likes`, `reposts`, `replies` (integers >= 0, default 0).
-Reddit uses `likes` for score and `replies` for comment count.
+Reddit uses `likes` for post score and `replies` for comment count.
 
 Account age for filtering is `timestamp_utc - account_created_utc`, computed at
 post time, never at collection time.
+
+Storage and identity notes:
+
+- Files are partitioned by `source_type` and UTC publish day of
+  `timestamp_utc`. A post whose `post_id` is already in that day's file is
+  skipped, so reruns are idempotent and existing bytes are never rewritten.
+- A single news article or social post mentioning several configured coins is
+  stored as one row per coin with the coin in `post_id` (for example
+  `rss:<feed>:<entry>:BTC` or `reddit:<id>:ETH`), so each coin stream gets its
+  own disclosure/attention counts.
+- `author_id` is the RSS feed `name` from `config/source_trust.yaml` for news
+  (used for feed-level trust lookup), the Reddit username for crowd, and the X
+  handle for influencers. Article bylines are not currently stored.
+- `engagement_collected_at_utc` is null for RSS items because feeds do not
+  provide an engagement snapshot; Reddit and X store the collection time of
+  the counts. Negative Reddit scores are clamped to 0 to satisfy the
+  non-negative schema.
+- `lang` is `en` for configured English feeds and Reddit; X posts with a
+  language other than `en` are skipped.
 
 ## filtered_posts
 
@@ -93,9 +113,12 @@ post time, never at collection time.
 
 Tags: hard filter is `kappa = 0` if account age (days) < `tau_age` AND the
 account's audience proxy is below threshold (`followers < tau_followers`, or
-`karma < tau_karma` for Reddit). Duplicate clustering uses TF-IDF cosine
-similarity >= `theta`. Thresholds are fitted on the labelled sample /
-training fold, not globally in evaluation.
+`karma < tau_karma` for Reddit). News items have no author account and are not
+account-filtered; missing account fields do not prove the failure condition, so
+`kappa = 1`. Duplicate clustering uses TF-IDF cosine similarity >= `theta`,
+connected components, grouped by `(source_type, coin)`; `novelty = 1 /
+cluster_size` so novelty sums to 1 within each cluster. Thresholds are fitted on
+the labelled sample / training fold, not globally in evaluation.
 
 ## scored_posts
 

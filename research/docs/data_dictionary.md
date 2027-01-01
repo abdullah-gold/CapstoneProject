@@ -46,13 +46,33 @@ instead of inventing a target. `target_direction` is null whenever
 | `s` | `p_pos - p_neg` in `[-1, 1]` |
 | `c` | `max(p_pos, p_neu, p_neg)` |
 | `trust` | Source trust value from `config/source_trust.yaml` |
-| `w` | `kappa * trust * (1 - bot_prob) * novelty * c * ln(1 + engagement)` |
+| `w` | `kappa * trust * (1 - bot_prob) * novelty * c * engagement_factor` |
 
 `engagement` is the snapshot known at prediction time:
 - X/other: likes + reposts + replies.
 - Reddit: score + number of comments.
-- If only a later snapshot exists, use engagement factor `1` and record the
-  limitation in run metadata.
+- When a snapshot timestamp exists, `engagement_factor = ln(1 + engagement)`;
+  if the snapshot has zero engagement this factor (and therefore `w`) is 0.
+- When no snapshot exists (RSS news, whose `engagement_collected_at_utc` is
+  null), `engagement_factor = 1`, equivalent to the master-prompt note. If only
+  a later snapshot exists relative to the prediction time, Phase 3 must fall
+  back to `1` and record the limitation in run metadata.
+
+## Bot model features
+
+| Feature | Definition |
+| --- | --- |
+| `account_age_days` | `timestamp_utc - account_created_utc` in days (null when unknown) |
+| `followers` | Account audience proxy: `followers` if provided, else `karma` (null when both unknown) |
+| `follower_following_ratio` | `followers / following` when `following > 0`; equals `followers` when `following == 0`; null when `following` is unknown |
+| `posts_per_hour` | Number of the author's posts in the trailing 24 hours divided by 24, computed causally up to each post |
+| `link_count` | Count of `http(s)://` or `www.` URLs in `text` |
+| `cashtag_count` | Count of `$TICKER` cashtags in `text` |
+| `promo_count` | Count of documented promotional phrases in `bot_model.PROMO_PHRASES` |
+
+`trust` comes from `config/source_trust.yaml`: news by feed tier, crowd by
+subreddit value with fallback to `crowd.default`, influencer by
+`influencer.default`. All weights are placeholder values until ablated.
 
 ## Stream features (per coin and hour, streams `news` and `crowd`)
 

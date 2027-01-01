@@ -16,11 +16,11 @@ dependencies = [
   "numpy>=2.0,<3",
   "duckdb>=1.1,<2",
   "pyarrow>=17,<21",
+  "scikit-learn>=1.5,<2",
 ]
 
 [project.optional-dependencies]
 ml = [
-  "scikit-learn>=1.5,<2",
   "xgboost>=2.1,<4",
   "statsmodels>=0.14,<1",
 ]

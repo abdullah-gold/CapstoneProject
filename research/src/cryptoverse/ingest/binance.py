@@ -11,9 +11,7 @@ import json
 import random
 import re
 import time
-import urllib.error
 import urllib.parse
-import urllib.request
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -22,6 +20,7 @@ from pathlib import Path
 from ..config import AppConfig, BinanceSourceConfig
 from ..utils.logging import get_logger, new_run_id
 from ..utils.time import utc_now
+from .http import HttpResponse, Transport, default_get_transport
 from .storage import append_raw_klines
 
 _INTERVAL_RE = re.compile(r"^([1-9][0-9]*)([mhd])$")
@@ -30,16 +29,6 @@ _INTERVAL_UNIT_MS = {"m": 60_000, "h": 3_600_000, "d": 86_400_000}
 
 class BinanceError(RuntimeError):
     """Raised when Binance returns an unrecoverable error."""
-
-
-@dataclass(frozen=True)
-class HttpResponse:
-    status: int
-    body: bytes
-    headers: dict[str, str]
-
-
-Transport = Callable[[str, float], HttpResponse]
 
 
 @dataclass(frozen=True)
@@ -60,20 +49,6 @@ def interval_to_ms(interval: str) -> int:
     return int(amount) * _INTERVAL_UNIT_MS[unit]
 
 
-def _default_transport(url: str, timeout: float) -> HttpResponse:
-    request = urllib.request.Request(
-        url,
-        headers={"Accept": "application/json", "User-Agent": "cryptoverse-research/0.1"},
-    )
-    try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
-            headers = {key.lower(): value for key, value in response.headers.items()}
-            return HttpResponse(int(response.status), response.read(), headers)
-    except urllib.error.HTTPError as exc:
-        headers = {key.lower(): value for key, value in (exc.headers.items() if exc.headers else [])}
-        return HttpResponse(int(exc.code), exc.read(), headers)
-
-
 class BinanceClient:
     """Small REST client with retries, backoff and pagination."""
 
@@ -86,7 +61,7 @@ class BinanceClient:
         rand: Callable[[], float] = random.random,
     ) -> None:
         self._config = config
-        self._transport = transport or _default_transport
+        self._transport = transport or default_get_transport
         self._sleep = sleep
         self._rand = rand
         self._logger = get_logger("cryptoverse.ingest.binance")

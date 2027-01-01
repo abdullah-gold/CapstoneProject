@@ -59,6 +59,7 @@ class RawPost(SchemaModel):
     author_id: NonEmptyStr
     account_created_utc: UtcDatetime | None = None
     followers: int | None = Field(default=None, ge=0)
+    following: int | None = Field(default=None, ge=0)
     karma: int | None = Field(default=None, ge=0)
     subreddit: str | None = None
     engagement: Engagement = Field(default_factory=Engagement)

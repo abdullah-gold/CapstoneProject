@@ -1,8 +1,12 @@
-"""Append-only raw file storage for Binance klines.
+"""Append-only raw file storage for Binance klines and post records.
 
-Layout: <raw_dir>/binance/<coin>/<YYYY-MM-DD>.jsonl where the day is the UTC
+Klines: <raw_dir>/binance/<coin>/<YYYY-MM-DD>.jsonl where the day is the UTC
 open date of each kline. Raw kline arrays are stored untouched inside a small
 wrapper that carries source, symbol, interval and collection time.
+
+Posts: <raw_dir>/<source_type>/<YYYY-MM-DD>.jsonl where the day is the UTC
+publish day. Each line is a validated RawPost JSON object; IDs already in a
+day's file are skipped so reruns are idempotent.
 """
 
 from __future__ import annotations
@@ -14,6 +18,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
+from ..schemas import RawPost
 from ..utils.time import format_utc
 
 SOURCE = "binance"
@@ -118,6 +123,90 @@ def append_raw_klines(
         written += len(new_records)
         files.append(path)
     return AppendResult(written=written, skipped=skipped, files=tuple(files))
+
+
+def _existing_post_ids(path: Path) -> set[str]:
+    if not path.exists():
+        return set()
+    seen: set[str] = set()
+    with path.open("r", encoding="utf-8") as handle:
+        for line_no, line in enumerate(handle, start=1):
+            text = line.strip()
+            if not text:
+                continue
+            try:
+                record = json.loads(text)
+            except json.JSONDecodeError as exc:
+                raise ValueError(f"invalid JSON in {path} line {line_no}") from exc
+            post_id = record.get("post_id") if isinstance(record, dict) else None
+            if isinstance(post_id, str):
+                seen.add(post_id)
+    return seen
+
+
+def append_raw_posts(raw_dir: Path, posts: Sequence[RawPost]) -> AppendResult:
+    """Append unseen raw posts to JSONL files under ``raw_dir/<source_type>/``.
+
+    Files are partitioned by UTC publish day. A post whose ``post_id`` already
+    exists in that day's file is skipped, so reruns are idempotent and existing
+    bytes are never rewritten.
+    """
+    by_path: dict[Path, list[RawPost]] = defaultdict(list)
+    for post in posts:
+        day = post.timestamp_utc.strftime("%Y-%m-%d")
+        by_path[Path(raw_dir) / post.source_type / f"{day}.jsonl"].append(post)
+
+    written = 0
+    skipped = 0
+    files: list[Path] = []
+    for path in sorted(by_path):
+        existing = _existing_post_ids(path)
+        new_posts: list[RawPost] = []
+        for post in by_path[path]:
+            if post.post_id in existing:
+                skipped += 1
+                continue
+            existing.add(post.post_id)
+            new_posts.append(post)
+        if not new_posts:
+            continue
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a", encoding="utf-8") as handle:
+            for post in new_posts:
+                payload = post.model_dump(mode="json")
+                handle.write(json.dumps(payload, ensure_ascii=False, separators=(",", ":")) + "\n")
+        written += len(new_posts)
+        files.append(path)
+    return AppendResult(written=written, skipped=skipped, files=tuple(files))
+
+
+def read_raw_posts(
+    raw_dir: Path,
+    *,
+    source_types: Sequence[str] | None = None,
+) -> list[RawPost]:
+    """Read and validate raw posts, oldest publish day first."""
+    allowed = tuple(source_types) if source_types is not None else ("news", "crowd", "influencer")
+    posts: list[RawPost] = []
+    for source_type in allowed:
+        source_dir = Path(raw_dir) / source_type
+        if not source_dir.exists():
+            continue
+        for path in sorted(source_dir.glob("*.jsonl")):
+            with path.open("r", encoding="utf-8") as handle:
+                for line_no, line in enumerate(handle, start=1):
+                    text = line.strip()
+                    if not text:
+                        continue
+                    try:
+                        payload = json.loads(text)
+                    except json.JSONDecodeError as exc:
+                        raise ValueError(f"invalid JSON in {path} line {line_no}") from exc
+                    try:
+                        posts.append(RawPost.model_validate(payload))
+                    except Exception as exc:
+                        raise ValueError(f"invalid raw post in {path} line {line_no}: {exc}") from exc
+    return sorted(posts, key=lambda post: (post.timestamp_utc, post.post_id))
 
 
 def read_raw_kline_records(raw_dir: Path, coin: str) -> list[dict]:

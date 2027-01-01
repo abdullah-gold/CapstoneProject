@@ -1,6 +1,7 @@
 # Source trust weights and stream source lists.
 # Trust values are placeholders from the master prompt (section 16), not findings. Test them by ablation.
 # Do not add feeds you have not verified. Feed entries must have: name, url, tier (tier_1 | tier_2), enabled.
+# Optional language defaults to "en"; v1 only ingests English feeds. The feed name is stored as author_id and used for trust lookup.
 
 news_tiers:
   tier_1: 1.0

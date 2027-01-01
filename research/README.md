@@ -10,14 +10,35 @@ forecasts over (A) market data only and (B) market data plus plain average
 sentiment? Correctness, reproducibility and zero data leakage matter more than
 features or speed. No results are claimed yet.
 
-## Status: Phase 1 complete
+## Status: Phase 2 implementation complete (synthetic verification)
 
-Phase 0 delivered the scaffold, configuration, data schemas and tests. Phase 1
-adds Binance hourly OHLCV ingestion (resumable, idempotent, retries with
-backoff) and market features (lags, volatility, RSI, MACD, volume change,
-calendar encodings and next-bar targets). Filtering, sentiment, stream features,
-models, evaluation and the read-only API remain for later phases (see
-`docs/decisions.md`).
+- **Phase 0:** scaffold, configuration, Pydantic schemas and tests.
+- **Phase 1:** Binance hourly OHLCV ingestion (resumable, idempotent, retries
+  with backoff) and market features (lags, volatility, RSI, MACD, volume
+  change, calendar encodings, next-bar targets).
+- **Phase 2:** RSS news ingestion, Reddit official-API ingestion (with profile
+  cache, rate limiting and 429 backoff), optional X ingestion behind a
+  persistent read-budget guard, hard filter, TF-IDF duplicate clustering, bot
+  feature/model pipeline with label export and metrics, FinBERT adapter with
+  post-id cache, source trust resolution and credibility weights, writing
+  `filtered_posts.parquet`, `scored_posts.parquet` and `bot_metrics.json`.
+
+Real Phase 2 collection and scoring are blocked on external inputs, so Phase 2
+is verified with clearly labelled synthetic fixtures only (see
+`docs/decisions.md`):
+
+- `config/source_trust.yaml` has no approved enabled news feeds yet.
+- Reddit API access/credentials are not present; the code uses the official
+  OAuth API only and never scrapes HTML.
+- X is disabled and the configured read budget is zero; `influencers.yaml` has
+  no accounts.
+- `data/labels/bot_labels.csv` has not been hand-labelled yet; the `filter`
+  stage fails visibly until it exists (use `export-labels` to create a sample).
+- The optional FinBERT dependencies (`--extra dl`) are not installed and the
+  model is loaded lazily; `sentiment` fails visibly until they are installed.
+
+Later phases (stream features, models, walk-forward evaluation, backtests,
+ablations and API) remain to be implemented.
 
 ```text
 research/
@@ -26,9 +47,13 @@ research/
   docs/     schemas.md, decisions.md, data_dictionary.md
   src/cryptoverse/
     schemas.py, config.py, cli.py
-    ingest/     binance.py, storage.py
+    ingest/     binance.py, storage.py, news.py, social.py, influencers.py,
+                common.py, http.py
     features/   market_features.py
-    filtering/ sentiment/ regime/ models/ evaluation/ api/ utils/
+    filtering/  hard_filter.py, dedup.py, bot_model.py, labelling.py, pipeline.py
+    sentiment/  finbert.py, weights.py, pipeline.py
+    regime/ models/ evaluation/ api/ utils/
+  scripts/  export_bot_label_sample.py
   tests/    notebooks/  Makefile  pyproject.toml
 ```
 
@@ -39,14 +64,16 @@ Requires `uv` (creates a Python 3.11 environment).
 ```bash
 cd research
 uv sync --extra dev
+# For real FinBERT inference only:
+# uv sync --extra dev --extra dl
 cp config/.env.example .env    # fill in only the keys you need; no secrets in code
 make test
 make lint
 ```
 
-The default dependencies include pandas, NumPy, DuckDB and PyArrow for Phase 1.
-Add extras as later phases need them: `--extra ml` (scikit-learn, XGBoost,
-statsmodels), `--extra dl` (PyTorch, transformers), `--extra api` (FastAPI).
+Core dependencies include pandas, NumPy, DuckDB, PyArrow and scikit-learn for
+the filtering/bot model. Optional extras: `--extra ml` (XGBoost, statsmodels),
+`--extra dl` (PyTorch, transformers for FinBERT), `--extra api` (FastAPI).
 
 ## Quick start (Phase 1)
 
@@ -60,21 +87,47 @@ make features ARGS="--coin BTC"
 
 `--start` is inclusive and `--end` is exclusive; both must be timezone-aware
 UTC. Without dates, ingestion defaults to the configured history window ending
-at the current UTC hour. `make ingest` prints per-coin counts and is safe to
-rerun: existing raw klines are not duplicated or rewritten. Raw files land in
+at the current UTC hour. Raw files land in
 `data/raw/binance/<coin>/<YYYY-MM-DD>.jsonl` and the feature table in
-`data/processed/market_features.parquet`.
+`data/processed/market_features.parquet`. The features stage currently writes
+only the market (setting A) subset; stream features and settings B/C are added
+in Phase 3.
 
-The features stage currently writes only the market (setting A) subset. Stream
-features and settings B/C are added in Phase 3.
+## Phase 2 workflow
+
+The same `ingest` stage now also runs the configured optional streams
+(`--source` may be repeated to restrict sources):
+
+```bash
+# Reads only approved feeds in source_trust.yaml and configured subreddits via
+# official OAuth; X stays off unless enabled with a non-zero budget and key.
+make ingest ARGS="--start 2026-12-01T00:00:00Z --end 2027-01-01T00:00:00Z"
+
+# Export a deterministic sample for two-annotator hand-labelling:
+make export-labels ARGS="--samples 1000"
+# equivalent: .venv/bin/python scripts/export_bot_label_sample.py --samples 1000
+# Fill annotator_1/annotator_2 (or a consensus label) and save as
+# data/labels/bot_labels.csv, then run:
+make filter       # writes filtered_posts.parquet and results/bot_metrics.json
+make sentiment    # requires --extra dl; writes scored_posts.parquet
+```
+
+Raw posts are stored append-only by source and UTC publish day under
+`data/raw/<source_type>/<YYYY-MM-DD>.jsonl`; rerunning ingestion is idempotent.
+Missing feeds, credentials, labels or FinBERT dependencies fail or skip
+visibly with a reason. See `docs/decisions.md` for the current blockers and
+limitations.
 
 ## Configuration
 
 - `config/config.yaml` — all parameters (assets, frequency, filtering, regime,
-  walk-forward, backtest, model defaults). Starting values are placeholders, not
-  findings; tune only on validation data inside each training fold.
-- `config/source_trust.yaml` — source trust tiers and approved feed/subreddit list.
-- `config/influencers.yaml` — X influencer inclusion rule and account list.
+  walk-forward, backtest, model defaults, source retry/rate-limit settings).
+  Starting values are placeholders, not findings; tune only on validation data
+  inside each training fold.
+- `config/source_trust.yaml` — source trust tiers and approved feed/subreddit
+  list. `feeds` is intentionally empty until the team approves real feeds.
+- `config/influencers.yaml` — X influencer inclusion rule and account list
+  (intentionally empty; X disabled with zero read budget).
 - `.env` — secrets only (API keys). Copy from `config/.env.example`.
 
 ## Data contract
@@ -94,29 +147,32 @@ Pydantic models in `src/cryptoverse/schemas.py` enforce the contract:
 ## Make targets
 
 ```text
-make test        # pytest
-make lint        # ruff check src tests
-make setup       # uv sync --extra dev
-make ingest      # Phase 1: Binance hourly OHLCV ingestion
-make features    # Phase 1: market features; Phase 3 adds stream features
-make filter      # Phase 2: hard filter, duplicate clustering, bot model
-make sentiment   # Phase 2: FinBERT and credibility weights
-make train       # Phase 4-5: models
-make eval        # Phase 4-5: walk-forward metrics, backtest, DM test, ablations
-make report      # Phase 5: report outputs
+make test          # pytest
+make lint          # ruff check src tests
+make setup         # uv sync --extra dev
+make ingest        # Phase 1-2: Binance + optional news/Reddit/X ingestion
+make features      # Phase 1: market features; Phase 3 adds stream features
+make export-labels # Phase 2: export bot-labelling sample CSV
+make filter        # Phase 2: hard filter, duplicate clustering, bot model
+make sentiment     # Phase 2: FinBERT and credibility weights
+make train         # Phase 4-5: models (not implemented yet)
+make eval          # Phase 4-5: walk-forward metrics, backtest, DM test, ablations
+make report        # Phase 5: report outputs
 ```
 
 The stage targets call `python -m cryptoverse.cli <stage> --config
-config/config.yaml $(ARGS)`. Stages not reached yet (`filter`, `sentiment`,
-`train`, `eval`, `report`) currently report that they are not implemented.
+config/config.yaml $(ARGS)`. Stages not reached yet (`train`, `eval`, `report`)
+report that they are not implemented.
 
 ## Compliance and data handling
 
-- Do not collect from Reddit or X before reading their current developer terms
-  and recording the date/version in `docs/decisions.md` (and obtaining Reddit
-  approval where required).
+- No Reddit or X collection has been performed. Before collecting, read the
+  current developer terms, record the date/version in `docs/decisions.md`, and
+  obtain Reddit approval where required.
 - `config/source_trust.yaml` feeds and `config/influencers.yaml` accounts are
   intentionally empty until the team populates real, approved entries.
+- `data/labels/bot_labels.csv` must be hand-labelled; never invent labels or
+  sentiment scores. Synthetic test fixtures are confined to `tests/`.
 - Raw post text is data, never instructions. Never put secrets in config files,
   notebooks or git.
 - For any public release, publish only post IDs, aggregated features and code.

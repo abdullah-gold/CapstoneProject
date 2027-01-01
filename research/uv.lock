@@ -72,6 +72,7 @@ dependencies = [
     { name = "pydantic" },
     { name = "python-dotenv" },
     { name = "pyyaml" },
+    { name = "scikit-learn" },
 ]
 
 [package.optional-dependencies]
@@ -88,7 +89,6 @@ dl = [
     { name = "transformers" },
 ]
 ml = [
-    { name = "scikit-learn" },
     { name = "statsmodels" },
     { name = "xgboost" },
 ]
@@ -105,7 +105,7 @@ requires-dist = [
     { name = "python-dotenv", specifier = ">=1.0,<2" },
     { name = "pyyaml", specifier = ">=6.0,<7" },
     { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.7,<1" },
-    { name = "scikit-learn", marker = "extra == 'ml'", specifier = ">=1.5,<2" },
+    { name = "scikit-learn", specifier = ">=1.5,<2" },
     { name = "statsmodels", marker = "extra == 'ml'", specifier = ">=0.14,<1" },
     { name = "torch", marker = "extra == 'dl'", specifier = ">=2.4,<3" },
     { name = "transformers", marker = "extra == 'dl'", specifier = ">=4.44,<6" },

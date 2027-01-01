@@ -34,12 +34,29 @@ sources:
     backoff_max_seconds: 30.0
   news:
     enabled: true # RSS feeds and trust tiers live in config/source_trust.yaml
+    request_timeout_seconds: 30
+    max_retries: 5
+    backoff_base_seconds: 0.5
+    backoff_max_seconds: 30.0
   reddit:
     enabled: true
     subreddits: [CryptoCurrency, Bitcoin, ethereum, solana, CryptoMarkets]
+    base_url: https://oauth.reddit.com
+    token_url: https://www.reddit.com/api/v1/access_token
+    request_timeout_seconds: 30
+    max_requests_per_minute: 60 # conservative default; verify current Reddit terms
+    max_retries: 5
+    backoff_base_seconds: 0.5
+    backoff_max_seconds: 30.0
+    user_cache_file: reddit_users.json
+    language: en
   influencer:
     enabled: false # X only after a paid key and an explicit budget are approved
     platform: x
+    base_url: https://api.x.com/2
+    max_results_per_request: 100
+    request_timeout_seconds: 30
+    budget_file: x_budget_usage.json
 
 filtering:
   tau_age_days: 7
