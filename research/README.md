@@ -8,11 +8,11 @@ influencers (X).
 The research question: does the credibility-weighted sentiment signal improve
 forecasts over (A) market data only and (B) market data plus plain average
 sentiment? Correctness, reproducibility and zero data leakage matter more than
-features or speed. No research findings are claimed yet; Phase 4 produces
+features or speed. No research findings are claimed yet; Phase 5 produces
 local walk-forward pipeline results and clearly labelled synthetic smoke
 results only.
 
-## Status: Phase 4 implementation complete (local verification)
+## Status: Phase 5 implementation complete (local verification)
 
 - **Phase 0:** scaffold, configuration, Pydantic schemas and tests.
 - **Phase 1:** Binance hourly OHLCV ingestion (resumable, idempotent, retries
@@ -24,6 +24,15 @@ results only.
   feature/model pipeline with label export and metrics, FinBERT adapter with
   post-id cache, source trust resolution and credibility weights, writing
   `filtered_posts.parquet`, `scored_posts.parquet` and `bot_metrics.json`.
+- **Phase 5:** LSTM, GRU and Transformer multi-task neural models (24-bar
+  windows, validation early stopping, 5 seeds, mean/std reporting),
+  CredSent-XGB (setting-C XGBoost regressor + classifier), long-or-flat
+  backtests with fees, default slippage and sensitivity grid, threshold tuned
+  on validation inside each training fold, Diebold-Mariano tests with HLN
+  small-sample correction and Holm adjustment, six CredSent-XGB ablations with
+  bot-filter precision/recall and removed shares, exact TreeSHAP values and
+  feature importance, and `report` generation (`report.md`, `report.json` and
+  summary tables).
 - **Phase 3:** hourly news/crowd stream features (`S`, `dS`, `D`, `A`,
   `S_plain`, `missing`), causal influencer beta estimation and decaying
   signal, training-window regime cut-offs, hourly feature table with schema
@@ -42,11 +51,11 @@ are verified with clearly labelled synthetic fixtures only (see
   no accounts.
 - `data/labels/bot_labels.csv` has not been hand-labelled yet; the `filter`
   stage fails visibly until it exists (use `export-labels` to create a sample).
-- The optional FinBERT dependencies (`--extra dl`) are not installed and the
-  model is loaded lazily; `sentiment` fails visibly until they are installed.
+- FinBERT model scoring still requires real labelled/scores approval; the
+  sentiment stage uses the lazy `--extra dl` transformers/FinBERT scorer and
+  fails visibly if the model or inputs are absent.
 
-Phase 5 (LSTM/GRU/Transformer, CredSent-XGB, ablation, Diebold-Mariano,
-backtest and report) and the API remain to be implemented.
+The Phase 6 read-only API remains to be implemented.
 
 ```text
 research/
@@ -62,8 +71,9 @@ research/
     sentiment/  finbert.py, weights.py, pipeline.py, stream_features.py,
                 influencer_signal.py
     regime/     regime.py
-    evaluation/ walk_forward.py, metrics.py, experiment.py
-    models/     base.py, baselines.py, ml.py
+    evaluation/ walk_forward.py, metrics.py, backtest.py, dm_test.py,
+                ablation.py, experiment.py, report.py
+    models/     base.py, baselines.py, ml.py, dl.py, credsent_xgb.py
     api/ utils/
   scripts/  export_bot_label_sample.py, generate_demo_data.py
   tests/    notebooks/  Makefile  pyproject.toml
@@ -75,17 +85,18 @@ Requires `uv` (creates a Python 3.11 environment).
 
 ```bash
 cd research
-uv sync --extra dev --extra ml
-# For real FinBERT inference only:
-# uv sync --extra dev --extra ml --extra dl
+uv sync --extra dev --extra ml --extra dl
 cp config/.env.example .env    # fill in only the keys you need; no secrets in code
 make test
 make lint
 ```
 
 Core dependencies include pandas, NumPy, DuckDB, PyArrow and scikit-learn for
-the filtering/bot model. Optional extras: `--extra ml` (XGBoost, statsmodels),
-`--extra dl` (PyTorch, transformers for FinBERT), `--extra api` (FastAPI).
+the filtering/bot model. Extras: `--extra ml` (XGBoost, statsmodels),
+`--extra dl` (PyTorch for LSTM/GRU/Transformer and transformers for FinBERT),
+`--extra api` (FastAPI, Phase 6). `make setup` installs `dev`, `ml` and `dl`.
+Neural models run on CPU with deterministic seeds and are small enough for
+local review.
 
 ## Quick start (Phase 1)
 
@@ -181,8 +192,40 @@ make train CONFIG=config/demo.yaml ARGS="--coin BTC --settings A,B,C --run-id de
 make eval CONFIG=config/demo.yaml ARGS="--run-id demo-btc-abc"
 ```
 
-Training requires the `ml` extra (`xgboost` and `statsmodels`); `make setup`
-installs `dev` and `ml`.
+Training requires `--extra ml` for baseline/XGBoost/SVR models and `--extra dl`
+(`torch`) for LSTM/GRU/Transformer; `make setup` installs `dev`, `ml` and `dl`.
+
+## Phase 5 models, backtest, ablations and report
+
+`make train` now supports the full model matrix: `naive`, `arima`, `xgboost`,
+`svr`, `lstm`, `gru`, `transformer` and `credsent_xgb`. Neural models use
+24-bar sequences, multi-task Huber + BCE loss, chronological validation early
+stopping inside each training fold, 5 seeds by default and are reported as
+mean ± std across seeds. Every model except setting-independent naive/ARIMA
+baselines runs under settings A/B/C; `credsent_xgb` runs only under setting C.
+
+```bash
+# Example full matrix on the clearly synthetic demo data (BTC/ETH/SOL):
+make train CONFIG=config/demo.yaml ARGS="--coin BTC --run-id phase5-demo-btc --ablations"
+make eval CONFIG=config/demo.yaml ARGS="--run-id phase5-demo-btc"
+make report CONFIG=config/demo.yaml ARGS="--run-id phase5-demo-btc"
+
+# Real data with available inputs (settings B/C skip visibly until approved):
+make train ARGS="--coin BTC --run-id phase5-btc --ablations"
+make report ARGS="--run-id phase5-btc"
+```
+
+Each run directory under `data/results/<run_id>/` (or the demo results path)
+gets `predictions.parquet`, `metrics.parquet`, `backtest.parquet`,
+`feature_importance.parquet`, `shap_values.parquet`, `run_metadata.json` and,
+with `--ablations`, `ablation_metrics.parquet` and `ablation_backtest.parquet`.
+Backtests charge `fee + slippage` on every position change over the configured
+slippage grid and tune the long threshold on validation data inside each
+training fold. `report` writes `report.md`, `report.json` plus aggregate,
+Diebold-Mariano (HLN-corrected, Holm-adjusted), backtest, feature-importance,
+ablation and bot-filter summary tables. Synthetic demo reports carry a
+prominent synthetic warning; never cite them as research evidence. See
+`docs/decisions.md` for exact definitions and output schemas.
 
 ## Configuration
 
@@ -215,19 +258,20 @@ Pydantic models in `src/cryptoverse/schemas.py` enforce the contract:
 ```text
 make test          # pytest
 make lint          # ruff check src tests
-make setup         # uv sync --extra dev --extra ml
+make setup         # uv sync --extra dev --extra ml --extra dl
 make ingest        # Phase 1-2: Binance + optional news/Reddit/X ingestion
 make features      # Phase 1/3: market features and preview hourly_features
 make export-labels # Phase 2: export bot-labelling sample CSV
 make filter        # Phase 2: hard filter, duplicate clustering, bot model
 make sentiment     # Phase 2: FinBERT and credibility weights
-make train         # Phase 4: walk-forward baselines, XGBoost, SVR
-make eval          # Phase 4: summary table from a saved run
-make report        # Phase 5: report outputs (not implemented yet)
+make train         # Phase 4-5: walk-forward matrix, DL, CredSent-XGB, --ablations
+make eval          # Phase 4-5: summary + seed mean/std aggregates
+make report        # Phase 5: report.md/report.json and all summary tables
 ```
 
 The stage targets call `python -m cryptoverse.cli <stage> --config
-config/config.yaml $(ARGS)`. `report` is not implemented yet.
+config/config.yaml $(ARGS)`. Pass `--run-id <id>` to select a saved run for
+`eval`/`report`; otherwise the latest run with metrics is used.
 
 ## Compliance and data handling
 

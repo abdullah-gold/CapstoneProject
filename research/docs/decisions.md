@@ -365,13 +365,124 @@ Date: 2027-01-01 (Phase 0, updated for Phases 1-4)
   do not exist yet; it is skipped visibly rather than filled with synthetic
   values. The demo run is a smoke check only and never research evidence.
 
+## Phase 5 model, evaluation and report decisions
+
+- **New models.** `lstm`, `gru` and `transformer` are small PyTorch multi-task
+  models (Huber loss on standardized next-hour return plus BCE on direction).
+  LSTM/GRU use a 24-bar sequence window, configurable 1-2 layers, hidden size
+  64, dropout, Adam and early stopping. The Transformer is a 2-layer, 4-head,
+  d_model-64 encoder with sinusoidal positional encodings and mean pooling.
+  Sequence windows are built from the fold's continuous hourly context ending
+  at each target bar; only rows at or before that bar enter the window.
+  Feature standardization and return-target standardization are fit on the
+  fit slice of the training fold only; the chronological validation slice
+  (`models.validation_fraction`) is used only for early stopping. Neural
+  models run 5 seeds by default (`models.neural_seeds`, seeds
+  `base_seed .. base_seed+4`) and the report shows mean and standard deviation
+  across seeds. PyTorch runs on CPU with one intra-op thread for deterministic
+  small-model behaviour and predictable CPU usage. The validation slice is
+  also used to select the backtest threshold inside each training fold.
+- **CredSent-XGB.** `credsent_xgb` is the XGBoost regressor + binary
+  classifier on setting-C features, with the same validation-only early
+  stopping and training-fold-only settings as Phase 4 XGBoost. It is only run
+  under setting C and is skipped with a visible reason under A/B. Because it
+  uses the proposed model's full setting-C feature set, its setting-C
+  predictions match the `xgboost` setting-C row when the same config is used.
+- **Matrix.** Every model except the setting-independent naive/ARIMA baselines
+  runs once under each selected setting A/B/C per coin; baselines are reported
+  once under A and skipped B/C are recorded in metadata. Neural models expand
+  across seeds; other models run with the base seed.
+- **Backtest.** Long-or-flat strategy: `position = 1 if p_up > threshold else
+  0`. Each row is a forecast made at bar `t` that earns the row's target
+  `r(t+1)`. Net return per bar is `position * r(t+1) - (fee + slippage) *
+  abs(position_t - position_{t-1})`, with the first bar treated as entering
+  from flat, so every entry/exit is charged. Default fee is 0.1% and default
+  slippage 0.05%; the slippage sensitivity grid is `[0, 0.0005, 0.001, 0.002]`.
+  Threshold is selected from `backtest.threshold_grid` by highest validation
+  net return using validation predictions/targets from the training fold; it
+  never uses test targets. Report includes net return, Sharpe
+  (`mean/std * sqrt(8760)` using hourly net returns, sample std), maximum
+  drawdown, win rate (share of active bars with positive net return), trade
+  count (number of position changes/executions, including entries and exits),
+  and buy-and-hold (`sum` of hourly log returns). Fold-level backtests start
+  flat and are combined chronologically.
+- **Diebold-Mariano.** Two-sided DM tests use squared-error and absolute-error
+  losses, the Harvey-Leybourne-Newbold small-sample correction for forecast
+  horizon `h=1`, and Holm step-down adjustment across all comparisons run for
+  each loss function (all coins, settings and model pairs). For multi-seed
+  neural models, forecasts at each timestamp are averaged across seeds before
+  testing. Positive statistic means model 1 has larger loss than model 2;
+  swapping models flips the statistic sign and preserves the p-value.
+- **Ablations on CredSent-XGB (setting C).** Each variant is documented in
+  `run_metadata.json`:
+  - `reference`: full CredSent-XGB.
+  - `no_hard_filter`: set `kappa = 1` for every post so hard-filtered posts
+    receive weight.
+  - `uniform_weights`: keep hard-filtered posts out (`kappa = 1`), collapse
+    duplicate clusters, then neutralize trust, bot probability, novelty,
+    FinBERT confidence and engagement so every retained post has `w = 1`.
+  - `no_influencer`: disable the influencer stream and drop `I_influencer`.
+  - `no_regime_interactions`: drop all six `S_*_x_*` interaction columns.
+  - `merged_streams`: reassign crowd posts to the news source type so setting C
+    has one S stream; crowd stream columns are dropped.
+  - `no_confidence`: set FinBERT confidence `c = 1` for every post.
+  Bot filter diagnostics (selected model, held-out precision/recall/F1) and
+  removed-post shares (hard-filtered, duplicate, bot-flagged, any) are recorded
+  per coin/fold and summarised in the report.
+- **SHAP and feature importance.** XGBoost models save exact TreeSHAP values
+  for the return regressor (XGBoost native `pred_contribs`, not an extra
+  `shap` dependency) per test row in `shap_values.parquet` and gain
+  importance plus mean absolute SHAP in `feature_importance.parquet`; the
+  report lists top features. SHAP is for interpretation only and uses test
+  features, never labels.
+- **Outputs and report.** `train` writes predictions, metrics, backtests,
+  feature importance, SHAP values, run metadata (git hash, config snapshot,
+  seeds, UTC timestamp) and, with `--ablations`, ablation metrics/backtests.
+  `eval` writes per-seed summary and seed mean/std aggregates. `report` reads a
+  saved run and writes `report.md`, `report.json`, aggregate tables, DM table
+  and backtest/importance/ablation/bot-filter summaries. Reports on synthetic
+  demo paths carry a prominent synthetic warning.
+- **Missing inputs remain visible.** Without approved raw posts, hand labels
+  and stored FinBERT scores, settings B/C, CredSent-XGB and ablations are
+  skipped with the reason in `run_metadata.json` and the report. Setting A
+  models including neural models run on available real Binance data. No
+  synthetic data is mixed into real paths.
+- **Setup.** `make setup` now installs `dev`, `ml` and `dl`; neural models
+  require PyTorch and FinBERT scoring requires transformers. CPU execution is
+  sufficient for the small models.
+
+## Phase 5 verification
+
+- `make test` and `make lint` pass, including Phase 5 tests for backtest costs,
+  threshold selection, DM symmetry/HLN/Holm, causal sequence windows, neural
+  determinism and train-only scalers/target statistics, CredSent-XGB C-only
+  enforcement, all six ablation transforms, threshold tuning that ignores test
+  targets, and end-to-end synthetic CLI train/eval/report runs for tree and
+  neural models.
+- Local acceptance outputs (ignored by git):
+  - Full synthetic demo matrix (`data/demo/results/phase5-demo-matrix` for
+    BTC/ETH/SOL in one run, plus per-coin `phase5-demo-btc`,
+    `phase5-demo-eth`, `phase5-demo-sol`): all models (naive, ARIMA, XGBoost,
+    SVR, LSTM, GRU, Transformer, CredSent-XGB), all applicable settings A/B/C,
+    5 neural seeds, 7 CredSent-XGB ablation variants (reference plus six
+    ablations), backtest slippage grid, DM tests (276 pairs), SHAP, and
+    reports. These are synthetic smoke checks only and never research
+    evidence.
+  - Real BTC setting A (`data/results/phase5-btc-real`): available models on
+    real Binance data with no synthetic inputs; settings B/C skip visibly and
+    remain blocked on approved posts/labels/FinBERT scores as above.
+- Real inputs remain intentionally absent; see "Things not claimed".
+
 ## Things not claimed
 
-No research findings are claimed. Real bot labels, real sentiment scores,
-real BTC settings B/C results, backtests, Diebold-Mariano tests, ablations,
-DL models, CredSent-XGB, report and API behaviour are not claimed yet. All
-thresholds and model parameters remain starting guesses from the prompt.
-Phase 1 verified real Binance OHLCV ingestion and market feature generation;
-Phase 2-3 verify the social/news pipeline only with synthetic fixtures/demo
-data until approved real sources, labels and FinBERT dependencies are in
-place; Phase 4 verifies models on real BTC setting A and synthetic demo A/B/C.
+No research findings are claimed. Real bot labels, real FinBERT sentiment
+scores, real settings B/C results, real ablations and real ETH/SOL results are
+not claimed; only clearly labelled synthetic demo runs exercise the complete
+Phase 5 matrix. Real BTC setting A runs on real Binance market data are
+pipeline verification only. All thresholds and model parameters remain
+starting guesses from the prompt. Phase 1 verified real Binance OHLCV
+ingestion and market feature generation; Phases 2-3 verify the social/news
+pipeline only with synthetic fixtures/demo data until approved real sources,
+labels and FinBERT dependencies are in place; Phase 4-5 verify models on real
+BTC setting A and synthetic demo BTC/ETH/SOL A/B/C. The FastAPI layer (Phase
+6) is not implemented.

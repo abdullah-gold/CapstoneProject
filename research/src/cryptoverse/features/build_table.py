@@ -116,6 +116,7 @@ def build_feature_table(
     prices: pd.DataFrame | None = None,
     regime_cutoffs: RegimeCutoffs | None = None,
     beta: Mapping[str, float] | None = None,
+    keep_context_rows: bool = False,
 ) -> pd.DataFrame:
     """Assemble and validate the hourly features for one coin.
 
@@ -259,7 +260,7 @@ def build_feature_table(
         output_rows.append(validated.model_dump())
 
     table = pd.DataFrame(output_rows, columns=list(HourlyFeature.model_fields))
-    if fold is not None:
+    if fold is not None and not keep_context_rows:
         allowed = set(fold.train_index) | set(fold.test_index)
         table = table[table["timestamp_utc"].isin(allowed)].reset_index(drop=True)
     table.attrs["setting"] = setting

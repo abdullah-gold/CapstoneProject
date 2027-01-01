@@ -1,8 +1,8 @@
 """Pipeline entrypoint used by Makefile targets.
 
 Implemented stages: ``ingest`` (Binance plus optional news/Reddit/X sources),
-``export-labels``, ``filter``, ``sentiment`` and Phase 1 ``features`` (market
-features). Later phases extend the remaining stages.
+``export-labels``, ``filter``, ``sentiment``, ``features``, Phase 4-5 ``train``,
+``eval`` and ``report``.
 """
 
 from __future__ import annotations
@@ -17,11 +17,15 @@ from dotenv import load_dotenv
 
 from .config import AppConfig, load_config, load_influencers, load_source_trust
 from .evaluation.experiment import (
+    ABLATION_VARIANTS,
     SUPPORTED_MODELS,
     ExperimentRunner,
+    aggregate_metrics,
     summarize_metrics,
+    write_ablation_results,
     write_run_results,
 )
+from .evaluation.report import run_report
 from .features.build_table import (
     HOURLY_FEATURES_FILENAME,
     build_feature_table,
@@ -91,8 +95,18 @@ def build_parser() -> argparse.ArgumentParser:
         action="append",
         help="feature setting(s) for train; may be repeated or comma-separated (A, B, C)",
     )
-    parser.add_argument("--seed", type=int, help="random seed (default: models.base_seed from config)")
-    parser.add_argument("--run-id", help="run id for train/run selector for eval")
+    parser.add_argument("--seed", type=int, help="random seed / base neural seed (default: models.base_seed)")
+    parser.add_argument("--run-id", help="run id for train/run selector for eval and report")
+    parser.add_argument(
+        "--ablations",
+        action="store_true",
+        help="also run CredSent-XGB ablation variants (requires setting C inputs)",
+    )
+    parser.add_argument(
+        "--ablation-variants",
+        action="append",
+        help="ablation variant(s) for --ablations; repeatable or comma-separated",
+    )
     return parser
 
 
@@ -378,7 +392,7 @@ def _run_train(config: AppConfig, base_dir: Path, args: argparse.Namespace) -> i
     models = _flatten_options(args.models, "models") or list(SUPPORTED_MODELS)
     settings = _flatten_options(args.settings, "settings") or ["A", "B", "C"]
     seed = config.models.base_seed if args.seed is None else int(args.seed)
-    run_id = args.run_id or new_run_id("phase4")
+    run_id = args.run_id or new_run_id("phase5")
     logger = get_logger("cryptoverse.cli.train", run_id=run_id)
     logger.info(
         "running walk-forward experiments for coins=%s models=%s settings=%s seed=%s",
@@ -413,24 +427,53 @@ def _run_train(config: AppConfig, base_dir: Path, args: argparse.Namespace) -> i
         )
     summary = summarize_metrics(pd.concat([result.metrics for result in results], ignore_index=True))
     print(summary.to_string(index=False))
-    print(f"wrote predictions and metrics to {run_dir}")
+    print(f"wrote predictions, metrics, backtest and metadata to {run_dir}")
+    if args.ablations:
+        variants = _flatten_options(args.ablation_variants, "ablation-variants") or list(
+            ABLATION_VARIANTS
+        )
+        ablation_results, ablation_skipped = runner.run_ablations(
+            coins=coins,
+            seed=seed,
+            variants=variants,
+        )
+        write_ablation_results(ablation_results, run_dir=run_dir, skipped=ablation_skipped)
+        for item in ablation_skipped:
+            print(
+                f"SKIPPED ABLATION {item['coin']} model={item['model']} setting={item['setting']}: "
+                f"{item['reason']}",
+                file=sys.stderr,
+            )
+        if ablation_results:
+            ablation_frame = summarize_metrics(
+                pd.concat([result.metrics for result in ablation_results], ignore_index=True)
+            )
+            print(ablation_frame.to_string(index=False))
+            print(f"wrote ablation metrics to {run_dir}")
     return 0
 
 
-def _run_eval(config: AppConfig, base_dir: Path, args: argparse.Namespace) -> int:
+def _resolve_run_dir(config: AppConfig, base_dir: Path, run_id: str | None) -> Path:
     results_root = base_dir / config.data.results_dir
-    if args.run_id:
-        run_dir = results_root / args.run_id
-    else:
-        candidates = sorted(
+    if run_id:
+        return results_root / run_id
+    candidates = (
+        sorted(
             (path for path in results_root.glob("*") if (path / "metrics.parquet").exists()),
             key=lambda path: path.name,
-        ) if results_root.exists() else []
-        if not candidates:
-            raise FileNotFoundError(
-                f"no saved run with metrics.parquet under {results_root}; run the train stage first"
-            )
-        run_dir = candidates[-1]
+        )
+        if results_root.exists()
+        else []
+    )
+    if not candidates:
+        raise FileNotFoundError(
+            f"no saved run with metrics.parquet under {results_root}; run the train stage first"
+        )
+    return candidates[-1]
+
+
+def _run_eval(config: AppConfig, base_dir: Path, args: argparse.Namespace) -> int:
+    run_dir = _resolve_run_dir(config, base_dir, args.run_id)
     metrics_path = run_dir / "metrics.parquet"
     if not metrics_path.exists():
         raise FileNotFoundError(f"metrics not found: {metrics_path}; run the train stage first")
@@ -439,9 +482,21 @@ def _run_eval(config: AppConfig, base_dir: Path, args: argparse.Namespace) -> in
     output_path = run_dir / "evaluation_summary.parquet"
     summary.to_parquet(output_path, index=False)
     summary.to_csv(run_dir / "evaluation_summary.csv", index=False)
+    aggregate = aggregate_metrics(metric_frame)
+    aggregate.to_parquet(run_dir / "evaluation_aggregate.parquet", index=False)
+    aggregate.to_csv(run_dir / "evaluation_aggregate.csv", index=False)
     print(f"run_id={run_dir.name}")
     print(summary.to_string(index=False))
     print(f"wrote evaluation summary to {output_path}")
+    print(f"wrote seed mean/std aggregate to {run_dir / 'evaluation_aggregate.parquet'}")
+    return 0
+
+
+def _run_report(config: AppConfig, base_dir: Path, args: argparse.Namespace) -> int:
+    run_dir = _resolve_run_dir(config, base_dir, args.run_id)
+    report_path = run_report(run_dir)
+    print(f"run_id={run_dir.name}")
+    print(f"wrote report to {report_path}")
     return 0
 
 
@@ -466,6 +521,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _run_train(config, base_dir, args)
     if args.stage == "eval":
         return _run_eval(config, base_dir, args)
+    if args.stage == "report":
+        return _run_report(config, base_dir, args)
 
     print(f"stage '{args.stage}' is not implemented yet (later phase)", file=sys.stderr)
     return 1

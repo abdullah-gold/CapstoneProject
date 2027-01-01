@@ -144,6 +144,16 @@ class BacktestConfig(ConfigModel):
     default_slippage: UnitInterval
     slippage_grid: list[UnitInterval] = Field(min_length=1)
     threshold: float | None = Field(default=None, ge=0, le=1)
+    threshold_grid: list[UnitInterval] = Field(
+        default_factory=lambda: [0.5, 0.55, 0.6, 0.65, 0.7, 0.75, 0.8, 0.85, 0.9]
+    )
+
+    @field_validator("threshold_grid")
+    @classmethod
+    def threshold_grid_nonempty(cls, values: list[float]) -> list[float]:
+        if not values:
+            raise ValueError("threshold_grid must not be empty")
+        return values
 
 
 class XGBoostConfig(ConfigModel):
@@ -165,6 +175,16 @@ class DLConfig(ConfigModel):
     learning_rate: float = Field(gt=0, le=1)
     max_epochs: PositiveInt
     patience: PositiveInt
+    batch_size: PositiveInt = 32
+    huber_delta: float = Field(default=1.0, gt=0)
+
+    @field_validator("d_model")
+    @classmethod
+    def d_model_divisible_by_heads(cls, value: int, info) -> int:
+        heads = info.data.get("transformer_heads")
+        if heads is not None and value % heads != 0:
+            raise ValueError("d_model must be divisible by transformer_heads")
+        return value
 
 
 class ModelsConfig(ConfigModel):

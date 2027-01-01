@@ -58,6 +58,52 @@ def _as_1d_float(y: pd.Series | np.ndarray, name: str) -> np.ndarray:
     return values
 
 
+def _gain_importance(booster: Any, feature_names: list[str]) -> dict[str, float]:
+    """Map booster gain importance to feature names, including zero-gain features."""
+    try:
+        raw = booster.get_score(importance_type="gain")
+    except Exception:
+        raw = {}
+    values: dict[str, float] = {}
+    for index, name in enumerate(feature_names):
+        value = raw.get(name)
+        if value is None:
+            value = raw.get(f"f{index}", 0.0)
+        values[name] = float(value)
+    return values
+
+
+def tree_shap_matrix(
+    xgb: Any,
+    booster: Any,
+    X_test: np.ndarray,
+    feature_names: list[str],
+) -> np.ndarray | None:
+    """Exact TreeSHAP contributions ``(n_test, n_features)`` via pred_contribs.
+
+    XGBoost appends one bias column, which is dropped here. No labels are
+    involved; test features are used only for interpretation. Returns ``None``
+    if the booster cannot provide contributions.
+    """
+    try:
+        matrix = xgb.DMatrix(X_test, feature_names=feature_names)
+        contributions = np.asarray(booster.predict(matrix, pred_contribs=True), dtype=float)
+        if contributions.ndim != 2 or contributions.shape[1] < len(feature_names):
+            return None
+        return contributions[:, : len(feature_names)]
+    except Exception:
+        return None
+
+
+def _shap_mean_abs(matrix: np.ndarray | None, feature_names: list[str]) -> dict[str, float]:
+    """Map an exact TreeSHAP matrix to mean absolute contributions by feature."""
+    if matrix is None:
+        return {}
+    return {
+        name: float(np.mean(np.abs(matrix[:, index])))
+        for index, name in enumerate(feature_names)
+    }
+
 def fit_predict_xgboost(
     X_fit: pd.DataFrame | np.ndarray,
     y_return_fit: pd.Series | np.ndarray,
@@ -75,9 +121,17 @@ def fit_predict_xgboost(
     except ImportError as exc:  # pragma: no cover - exercised only without extra
         raise RuntimeError("xgboost is not installed; run `uv sync --extra dev --extra ml`") from exc
 
-    X_fit_arr = _as_2d_float(X_fit, "X_fit")
+    raw_fit = _as_2d_float(X_fit, "X_fit")
+    feature_names = (
+        [str(name) for name in X_fit.columns]
+        if isinstance(X_fit, pd.DataFrame)
+        else [f"f{index}" for index in range(raw_fit.shape[1])]
+    )
+    X_fit_arr = raw_fit
     X_val_arr = _as_2d_float(X_val, "X_val")
     X_test_arr = _as_2d_float(X_test, "X_test")
+    if len(feature_names) != X_fit_arr.shape[1]:
+        raise ValueError("feature names do not match X_fit columns")
     if X_fit_arr.shape[1] != X_val_arr.shape[1] or X_fit_arr.shape[1] != X_test_arr.shape[1]:
         raise ValueError("X_fit, X_val and X_test must have the same number of columns")
     ret_fit = _as_1d_float(y_return_fit, "y_return_fit")
@@ -117,6 +171,7 @@ def fit_predict_xgboost(
     )
     y_hat = np.asarray(regressor.predict(X_test_arr), dtype=float)
 
+    classifier = None
     if len(np.unique(dir_fit)) == 2:
         classifier = xgb.XGBClassifier(
             objective="binary:logistic",
@@ -130,19 +185,35 @@ def fit_predict_xgboost(
             verbose=False,
         )
         p_up = np.asarray(classifier.predict_proba(X_test_arr)[:, 1], dtype=float)
+        validation_p_up = np.asarray(classifier.predict_proba(X_val_arr)[:, 1], dtype=float)
     else:
         # Degenerate training slice: emit the observed base rate deterministically.
-        p_up = np.full(len(X_test_arr), float(np.mean(dir_fit)), dtype=float)
+        base_rate = float(np.mean(dir_fit))
+        p_up = np.full(len(X_test_arr), base_rate, dtype=float)
+        validation_p_up = np.full(len(X_val_arr), base_rate, dtype=float)
 
     p_up = np.clip(p_up, 0.0, 1.0)
+    validation_p_up = np.clip(validation_p_up, 0.0, 1.0)
     if not np.isfinite(y_hat).all() or not np.isfinite(p_up).all():
         raise RuntimeError("XGBoost produced non-finite predictions")
+    shap_matrix = tree_shap_matrix(xgb, regressor.get_booster(), X_test_arr, feature_names)
     details: dict[str, Any] = {
         "best_iteration_regressor": int(getattr(regressor, "best_iteration", 0) or 0),
         "n_fit": int(len(X_fit_arr)),
         "n_val": int(len(X_val_arr)),
+        "feature_importance_gain": _gain_importance(regressor.get_booster(), feature_names),
+        "shap_mean_abs": _shap_mean_abs(shap_matrix, feature_names),
     }
-    return Forecast(y_hat_return=y_hat, p_up=p_up, details=details)
+    if classifier is not None:
+        details["best_iteration_classifier"] = int(getattr(classifier, "best_iteration", 0) or 0)
+    return Forecast(
+        y_hat_return=y_hat,
+        p_up=p_up,
+        details=details,
+        validation_p_up=validation_p_up,
+        feature_names=feature_names,
+        shap_values=shap_matrix,
+    )
 
 
 @dataclass(frozen=True)
@@ -153,6 +224,7 @@ class SVRFit:
     params: dict[str, Any]
     validation_rmse: float
     n_train: int
+    validation_p_up: np.ndarray | None = None
 
 
 def _rmse(actual: np.ndarray, predicted: np.ndarray) -> float:
@@ -210,11 +282,14 @@ def fit_svr_model(
         ]
     )
     final_pipeline.fit(X_full_arr, y_full_arr)
+    validation_predictions = np.asarray(final_pipeline.predict(X_val_arr), dtype=float)
+    validation_p_up = np.clip((validation_predictions > 0.0).astype(float), 0.0, 1.0)
     return SVRFit(
         pipeline=final_pipeline,
         params={"C": best_c, "epsilon": best_epsilon, "gamma": "scale"},
         validation_rmse=best_rmse,
         n_train=int(len(X_full_arr)),
+        validation_p_up=validation_p_up,
     )
 
 
@@ -236,4 +311,5 @@ def predict_svr(fit: SVRFit, X_test: pd.DataFrame | np.ndarray) -> Forecast:
             "validation_rmse": float(fit.validation_rmse),
             "n_train": int(fit.n_train),
         },
+        validation_p_up=fit.validation_p_up,
     )

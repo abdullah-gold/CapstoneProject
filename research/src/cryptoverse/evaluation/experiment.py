@@ -1,4 +1,4 @@
-"""Walk-forward Phase 4 experiment runner for baselines, XGBoost and SVR."""
+"""Walk-forward experiment runner for Phase 4-5 models, ablation and backtests."""
 
 from __future__ import annotations
 
@@ -22,30 +22,74 @@ from ..filtering.pipeline import filter_posts, raw_posts_frame
 from ..ingest.binance import binance_symbol
 from ..ingest.storage import read_raw_posts
 from ..models.baselines import predict_arima, predict_naive
+from ..models.credsent_xgb import fit_predict_credsent_xgb
+from ..models.dl import NEURAL_MODELS, build_sequence_windows, fit_predict_neural
 from ..models.ml import fit_predict_xgboost, fit_svr_model, predict_svr, split_train_validation
 from ..schemas import Prediction
 from ..sentiment.pipeline import score_posts
 from ..utils.logging import new_run_id
 from ..utils.seeds import set_seed
 from ..utils.time import format_utc, utc_now
+from .ablation import (
+    ABLATION_SPECS,
+    ABLATION_VARIANTS,
+    ablation_drop_columns,
+    apply_post_ablation,
+    variant_config_dict,
+)
+from .backtest import backtest, combine_backtests, select_threshold, simulate_positions
 from .metrics import METRIC_COLUMNS, REGIME_SEGMENTS, metrics
 from .walk_forward import Fold, walk_forward_folds
 
 LOGGER = logging.getLogger(__name__)
 
-SUPPORTED_MODELS = ("naive", "arima", "xgboost", "svr")
+SUPPORTED_MODELS = (
+    "naive",
+    "arima",
+    "xgboost",
+    "svr",
+    "lstm",
+    "gru",
+    "transformer",
+    "credsent_xgb",
+)
 BASELINE_MODELS = frozenset({"naive", "arima"})
+NEURAL_MODEL_SET = frozenset(NEURAL_MODELS)
 PREDICTION_COLUMNS = list(Prediction.model_fields)
 SCORED_FILENAME = "scored_posts.parquet"
 BOT_LABELS_FILENAME = "bot_labels.csv"
 PREDICTIONS_FILENAME = "predictions.parquet"
 METRICS_FILENAME = "metrics.parquet"
+BACKTEST_FILENAME = "backtest.parquet"
+FEATURE_IMPORTANCE_FILENAME = "feature_importance.parquet"
+SHAP_VALUES_FILENAME = "shap_values.parquet"
 METADATA_FILENAME = "run_metadata.json"
+ABLATION_METRICS_FILENAME = "ablation_metrics.parquet"
+ABLATION_BACKTEST_FILENAME = "ablation_backtest.parquet"
+ABLATION_FEATURE_IMPORTANCE_FILENAME = "ablation_feature_importance.parquet"
+BACKTEST_COLUMNS = (
+    "slippage",
+    "fee",
+    "threshold",
+    "n_bars",
+    "gross_return",
+    "net_return",
+    "sharpe",
+    "max_drawdown",
+    "win_rate",
+    "trade_count",
+    "buy_hold_return",
+)
+FEATURE_IMPORTANCE_COLUMNS = (
+    "feature",
+    "gain_importance",
+    "shap_mean_abs",
+)
 
 
 @dataclass(frozen=True)
 class RunResult:
-    """Predictions and metrics for one model/setting/coin run."""
+    """Predictions and metrics for one model/setting/coin/seed run."""
 
     run_id: str
     model: str
@@ -55,16 +99,21 @@ class RunResult:
     predictions: pd.DataFrame
     metrics: pd.DataFrame
     details: dict[str, Any] = field(default_factory=dict)
+    backtest: pd.DataFrame | None = None
+    feature_importance: pd.DataFrame | None = None
+    shap_values: pd.DataFrame | None = None
 
 
 @dataclass(frozen=True)
 class FoldData:
-    """Fold-specific feature rows with training and test target rows."""
+    """Fold-specific feature rows with training/test targets and full context."""
 
     fold: Fold
     train: pd.DataFrame
     test: pd.DataFrame
     regime_by_timestamp: dict[pd.Timestamp, str]
+    context: pd.DataFrame | None = None
+    bot_stats: dict[str, Any] | None = None
 
 
 class CachedScoreScorer:
@@ -117,6 +166,16 @@ def _empty_posts_frame() -> pd.DataFrame:
         "bot_prob",
         "trust",
         "c",
+        "platform",
+        "subreddit",
+        "followers",
+        "karma",
+        "following",
+        "text",
+        "account_created_utc",
+        "collected_at_utc",
+        "lang",
+        "url_or_id",
     ]
     return pd.DataFrame(columns=columns)
 
@@ -138,12 +197,7 @@ def training_labels_for_fold(
     end = end.tz_convert("UTC")
     raw = raw_posts[["post_id", "timestamp_utc"]].copy()
     timestamps = pd.to_datetime(raw["timestamp_utc"], utc=True)
-    # The training bar train_end covers [train_end, train_end + bar_delta), and
-    # posts in that bar are available at its close, so labels up to its close
-    # are inside the training window.
-    eligible_ids = set(
-        raw.loc[timestamps < end + bar_delta, "post_id"].astype(str)
-    )
+    eligible_ids = set(raw.loc[timestamps < end + bar_delta, "post_id"].astype(str))
     selected = labels[labels["post_id"].astype(str).isin(eligible_ids)].copy()
     return selected.reset_index(drop=True)
 
@@ -181,7 +235,7 @@ class ExperimentRunner:
     ) -> None:
         self.config = config
         self.base_dir = Path(base_dir)
-        self.run_id = run_id or new_run_id("phase4")
+        self.run_id = run_id or new_run_id("phase5")
         self.bar_delta = pd.Timedelta(config.data.frequency)
         raw_dir = self.base_dir / config.data.raw_dir
         posts = read_raw_posts(raw_dir)
@@ -205,7 +259,19 @@ class ExperimentRunner:
             return f"scored posts not found: {self.scored_path}; run sentiment first"
         return None
 
-    def _fold_posts(self, fold: Fold, seed: int) -> pd.DataFrame:
+    def _variant_config(self, variant: str | None) -> AppConfig:
+        if variant == "no_influencer":
+            influencer = self.config.sources.influencer.model_copy(update={"enabled": False})
+            sources = self.config.sources.model_copy(update={"influencer": influencer})
+            return self.config.model_copy(update={"sources": sources})
+        return self.config
+
+    def _fold_posts(
+        self,
+        fold: Fold,
+        seed: int,
+        variant: str | None = None,
+    ) -> tuple[pd.DataFrame, dict[str, Any]]:
         if self.sentiment_reason is not None or self.labels is None or self.stored_scored is None:
             raise RuntimeError(self.sentiment_reason or "sentiment inputs unavailable")
         labels_train = training_labels_for_fold(
@@ -218,7 +284,7 @@ class ExperimentRunner:
             raise RuntimeError(
                 f"no labelled posts available in training fold ending {format_utc(fold.train_end.to_pydatetime())}"
             )
-        filtered, _model, _metrics = filter_posts(
+        filtered, model, bot_metrics = filter_posts(
             self.raw_frame,
             self.config,
             labels_train,
@@ -230,7 +296,30 @@ class ExperimentRunner:
             self.trust,
             CachedScoreScorer(self.stored_scored),
         )
-        return merge_post_tables(self.raw_frame, filtered, scored)
+        merged = merge_post_tables(self.raw_frame, filtered, scored)
+        n_posts = int(len(filtered))
+        if n_posts:
+            kappa_zero = pd.to_numeric(filtered["kappa"]).astype(int) == 0
+            bot_flagged = pd.to_numeric(filtered["bot_prob"]) >= 0.5
+            duplicate = pd.to_numeric(filtered["cluster_size"]) > 1
+            shares = {
+                "hard_filtered": float(kappa_zero.mean()),
+                "duplicate_posts": float(duplicate.mean()),
+                "bot_flagged": float(bot_flagged.mean()),
+                "removed_hard_or_bot": float((kappa_zero | bot_flagged).mean()),
+                "zero_credibility_weight": float((pd.to_numeric(scored["w"]) == 0).mean()),
+            }
+        else:
+            shares = {}
+        merged = apply_post_ablation(merged, variant)
+        stats = {
+            "selected_bot_model": model.selected,
+            "bot_metrics": model.metrics,
+            "filter_summary": bot_metrics.get("filter_summary", {}),
+            "shares": shares,
+            "ablation": variant_config_dict(variant),
+        }
+        return merged, stats
 
     def _load_bars(self, coin: str) -> tuple[pd.DataFrame, pd.DataFrame]:
         symbol = binance_symbol(coin, self.config.sources.binance.quote_asset)
@@ -238,7 +327,7 @@ class ExperimentRunner:
         bars = load_bars_from_raw(raw_dir, coin, symbol, self.config.data.frequency)
         if bars.empty:
             raise RuntimeError(
-                f"no raw bars for {coin} ({symbol}); run ingest before Phase 4 evaluation"
+                f"no raw bars for {coin} ({symbol}); run ingest before evaluation"
             )
         market = compute_market_features(
             bars,
@@ -255,6 +344,7 @@ class ExperimentRunner:
         *,
         need_sentiment: bool,
         seed: int,
+        variant: str | None = None,
     ) -> list[FoldData]:
         bars, market = self._load_bars(coin)
         timestamps = pd.DatetimeIndex(pd.to_datetime(market["timestamp_utc"], utc=True))
@@ -265,16 +355,22 @@ class ExperimentRunner:
             )
         representative = "C" if need_sentiment else (settings[0] if settings else "A")
         table_rows: list[FoldData] = []
+        feature_config = self._variant_config(variant)
         for fold in folds:
-            posts = self._fold_posts(fold, seed) if need_sentiment else _empty_posts_frame()
+            posts, bot_stats = (
+                self._fold_posts(fold, seed, variant)
+                if need_sentiment
+                else (_empty_posts_frame(), None)
+            )
             table = build_feature_table(
                 coin,
                 representative,
                 fold,
                 market_features=market,
                 scored_posts=posts,
-                config=self.config,
+                config=feature_config,
                 prices=bars,
+                keep_context_rows=True,
             )
             frame = table.copy()
             frame["_timestamp"] = pd.to_datetime(frame["timestamp_utc"], utc=True)
@@ -298,67 +394,179 @@ class ExperimentRunner:
             train = train.sort_values("_timestamp").reset_index(drop=True)
             test = test.sort_values("_timestamp").reset_index(drop=True)
             regime_by_timestamp = dict(zip(frame["_timestamp"], frame["regime"], strict=True))
+            context = frame.sort_values("_timestamp").reset_index(drop=True)
             table_rows.append(
                 FoldData(
                     fold=fold,
                     train=train,
                     test=test,
                     regime_by_timestamp=regime_by_timestamp,
+                    context=context,
+                    bot_stats=bot_stats,
                 )
             )
         if not table_rows:
             raise RuntimeError(f"{coin} has no walk-forward folds with usable target rows")
         return table_rows
 
+    def _feature_include_influencer(self, variant: str | None) -> bool:
+        if variant == "no_influencer":
+            return False
+        return bool(self.config.sources.influencer.enabled)
+
+    def _encode_features(
+        self,
+        frame: pd.DataFrame,
+        setting: str,
+        variant: str | None = None,
+    ) -> pd.DataFrame:
+        encoded = encode_setting_features(
+            frame,
+            setting,
+            return_lags=self.config.features.return_lags_hours,
+            include_influencer=self._feature_include_influencer(variant),
+        )
+        drop_columns = ablation_drop_columns(variant)
+        present = [column for column in drop_columns if column in encoded.columns]
+        if present:
+            encoded = encoded.drop(columns=present)
+        if encoded.shape[1] == 0:
+            raise ValueError("feature encoding produced no columns")
+        return encoded.reset_index(drop=True)
+
+    def _neural_sequences(
+        self,
+        fold_data: FoldData,
+        frame: pd.DataFrame,
+        setting: str,
+        variant: str | None,
+        *,
+        require_all: bool,
+    ) -> tuple[np.ndarray, pd.DataFrame]:
+        if fold_data.context is None:
+            raise RuntimeError("fold context rows are required for sequence models")
+        context_features = self._encode_features(fold_data.context, setting, variant)
+        context_timestamps = pd.DatetimeIndex(
+            pd.to_datetime(fold_data.context["_timestamp"], utc=True)
+        )
+        target_timestamps = pd.DatetimeIndex(pd.to_datetime(frame["_timestamp"], utc=True))
+        windows, valid = build_sequence_windows(
+            context_features.to_numpy(dtype=float),
+            context_timestamps,
+            target_timestamps,
+            int(self.config.features.sequence_length),
+            freq=self.config.data.frequency,
+        )
+        if require_all and not bool(valid.all()):
+            missing = int((~valid).sum())
+            raise RuntimeError(
+                f"not enough contiguous {self.config.features.sequence_length}-bar history "
+                f"for {missing} test rows; check the market feature warm-up"
+            )
+        kept = frame.loc[valid].reset_index(drop=True)
+        return windows[valid], kept
+
     def _predict_fold(
         self,
         model: str,
         setting: str,
-        coin: str,
         seed: int,
         fold_data: FoldData,
-    ) -> tuple[pd.DataFrame, dict[str, Any], list[str]]:
-        del coin
+        variant: str | None = None,
+    ) -> tuple[
+        pd.DataFrame,
+        dict[str, Any],
+        list[str],
+        dict[float, tuple[Any, np.ndarray]],
+        pd.DataFrame | None,
+    ]:
         train_frame = fold_data.train
         test_frame = fold_data.test
-        if model == "naive":
-            forecast = predict_naive(train_frame, test_frame)
-        elif model == "arima":
-            forecast = predict_arima(
+        validation_p_up: np.ndarray | None = None
+        val_returns: np.ndarray | None = None
+        forecast_details: dict[str, Any]
+
+        if model in BASELINE_MODELS:
+            fit_frame, val_frame = split_train_validation(
                 train_frame,
-                test_frame,
-                freq=self.config.data.frequency,
+                self.config.models.validation_fraction,
             )
+            if model == "naive":
+                forecast = predict_naive(train_frame, test_frame)
+                validation_forecast = predict_naive(fit_frame, val_frame)
+            else:
+                forecast = predict_arima(
+                    train_frame,
+                    test_frame,
+                    freq=self.config.data.frequency,
+                )
+                validation_forecast = predict_arima(
+                    fit_frame,
+                    val_frame,
+                    freq=self.config.data.frequency,
+                )
+            validation_p_up = np.asarray(validation_forecast.p_up, dtype=float)
+            val_returns = val_frame["target_return"].to_numpy(dtype=float)
+            forecast_details = dict(forecast.details)
+        elif model in NEURAL_MODEL_SET:
+            fit_frame, val_frame = split_train_validation(
+                train_frame,
+                self.config.models.validation_fraction,
+            )
+            X_fit, fit_used = self._neural_sequences(
+                fold_data, fit_frame, setting, variant, require_all=False
+            )
+            if len(X_fit) < 2:
+                raise RuntimeError(f"{model} has fewer than 2 training sequences with full history")
+            X_val, val_used = self._neural_sequences(
+                fold_data, val_frame, setting, variant, require_all=False
+            )
+            if len(X_val) < 1:
+                raise RuntimeError(f"{model} has no validation sequences with full history")
+            X_test, _ = self._neural_sequences(
+                fold_data, test_frame, setting, variant, require_all=True
+            )
+            forecast = fit_predict_neural(
+                model,
+                X_fit,
+                fit_used["target_return"].to_numpy(dtype=float),
+                fit_used["target_direction"].to_numpy(dtype=int),
+                X_val,
+                val_used["target_return"].to_numpy(dtype=float),
+                val_used["target_direction"].to_numpy(dtype=int),
+                X_test,
+                self.config.models.dl,
+                seed,
+            )
+            validation_p_up = forecast.validation_p_up
+            val_returns = val_used["target_return"].to_numpy(dtype=float)
+            forecast_details = dict(forecast.details)
         else:
             fit_frame, val_frame = split_train_validation(
                 train_frame,
                 self.config.models.validation_fraction,
             )
-            return_lags = self.config.features.return_lags_hours
-            include_influencer = self.config.sources.influencer.enabled
-            X_fit = encode_setting_features(
-                fit_frame,
-                setting,
-                return_lags=return_lags,
-                include_influencer=include_influencer,
-            )
-            X_val = encode_setting_features(
-                val_frame,
-                setting,
-                return_lags=return_lags,
-                include_influencer=include_influencer,
-            )
-            X_test = encode_setting_features(
-                test_frame,
-                setting,
-                return_lags=return_lags,
-                include_influencer=include_influencer,
-            )
+            X_fit = self._encode_features(fit_frame, setting, variant)
+            X_val = self._encode_features(val_frame, setting, variant)
+            X_test = self._encode_features(test_frame, setting, variant)
             y_fit = fit_frame["target_return"].to_numpy(dtype=float)
             y_val = val_frame["target_return"].to_numpy(dtype=float)
             d_fit = fit_frame["target_direction"].to_numpy(dtype=int)
             d_val = val_frame["target_direction"].to_numpy(dtype=int)
-            if model == "xgboost":
+            if model == "credsent_xgb":
+                forecast = fit_predict_credsent_xgb(
+                    X_fit,
+                    y_fit,
+                    d_fit,
+                    X_val,
+                    y_val,
+                    d_val,
+                    X_test,
+                    self.config.models.xgboost,
+                    seed,
+                    setting=setting,
+                )
+            elif model == "xgboost":
                 forecast = fit_predict_xgboost(
                     X_fit,
                     y_fit,
@@ -382,9 +590,31 @@ class ExperimentRunner:
                 forecast = predict_svr(fit, X_test)
             else:
                 raise ValueError(f"unsupported model: {model}")
+            validation_p_up = forecast.validation_p_up
+            val_returns = val_frame["target_return"].to_numpy(dtype=float)
+            forecast_details = dict(forecast.details)
 
         if len(forecast.y_hat_return) != len(test_frame) or len(forecast.p_up) != len(test_frame):
             raise RuntimeError(f"{model} returned the wrong prediction length")
+
+        if self.config.backtest.threshold is not None:
+            threshold = float(self.config.backtest.threshold)
+        else:
+            if validation_p_up is None or val_returns is None:
+                raise RuntimeError(f"{model} did not provide validation predictions for threshold tuning")
+            if len(validation_p_up) != len(val_returns):
+                raise RuntimeError(f"{model} validation predictions and targets have different lengths")
+            threshold = select_threshold(
+                validation_p_up,
+                val_returns,
+                self.config.backtest.fee,
+                self.config.backtest.default_slippage,
+                self.config.backtest.threshold_grid,
+            )
+
+        p_up = np.clip(np.asarray(forecast.p_up, dtype=float), 0.0, 1.0)
+        y_hat = np.asarray(forecast.y_hat_return, dtype=float)
+        y_true = test_frame["target_return"].to_numpy(dtype=float)
         rows = pd.DataFrame(
             {
                 "run_id": self.run_id,
@@ -393,16 +623,99 @@ class ExperimentRunner:
                 "coin": fold_data.train["coin"].iloc[0],
                 "fold": int(fold_data.fold.index),
                 "timestamp_utc": test_frame["_timestamp"].to_numpy(),
-                "y_true_return": test_frame["target_return"].to_numpy(dtype=float),
-                "y_hat_return": np.asarray(forecast.y_hat_return, dtype=float),
-                "p_up": np.clip(np.asarray(forecast.p_up, dtype=float), 0.0, 1.0),
+                "y_true_return": y_true,
+                "y_hat_return": y_hat,
+                "p_up": p_up,
                 "y_true_direction": test_frame["target_direction"].to_numpy(dtype=int),
                 "seed": int(seed),
             }
         )
+        shap_frame: pd.DataFrame | None = None
+        if (
+            forecast.shap_values is not None
+            and forecast.feature_names is not None
+            and len(forecast.shap_values) == len(test_frame)
+        ):
+            shap_long = pd.DataFrame(
+                forecast.shap_values,
+                columns=list(forecast.feature_names),
+            )
+            shap_long.insert(0, "timestamp_utc", test_frame["_timestamp"].to_numpy())
+            shap_long.insert(0, "fold", int(fold_data.fold.index))
+            shap_long.insert(0, "seed", int(seed))
+            shap_long.insert(0, "coin", fold_data.train["coin"].iloc[0])
+            shap_long.insert(0, "setting", setting)
+            shap_long.insert(0, "model", model)
+            shap_frame = shap_long.melt(
+                id_vars=["model", "setting", "coin", "seed", "fold", "timestamp_utc"],
+                var_name="feature",
+                value_name="shap_value",
+            )
         regimes = [str(fold_data.regime_by_timestamp[timestamp]) for timestamp in test_frame["_timestamp"]]
-        details = {"fold": int(fold_data.fold.index), **forecast.details}
-        return rows, details, regimes
+        fee = float(self.config.backtest.fee)
+        slippages = list(
+            dict.fromkeys(
+                [*self.config.backtest.slippage_grid, self.config.backtest.default_slippage]
+            )
+        )
+        simulations: dict[float, tuple[Any, np.ndarray]] = {}
+        backtest_details: dict[str, Any] = {}
+        for slippage in slippages:
+            slippage_value = float(slippage)
+            result = backtest(p_up, y_true, fee, slippage_value, threshold)
+            _, net_returns, _ = simulate_positions(p_up, y_true, fee, slippage_value, threshold)
+            simulations[slippage_value] = (result, net_returns)
+            backtest_details[f"{slippage_value:g}"] = result.as_dict()
+        details = {
+            "fold": int(fold_data.fold.index),
+            **forecast_details,
+            "threshold": float(threshold),
+            "backtest": backtest_details,
+        }
+        if fold_data.bot_stats is not None:
+            details["bot_stats"] = fold_data.bot_stats
+        return rows, details, regimes, simulations, shap_frame
+
+    def _feature_importance_frame(
+        self,
+        model: str,
+        setting: str,
+        coin: str,
+        seed: int,
+        fold_details: list[dict[str, Any]],
+    ) -> pd.DataFrame:
+        gains: dict[str, list[float]] = {}
+        shap_values: dict[str, list[float]] = {}
+        for detail in fold_details:
+            gain_map = detail.get("feature_importance_gain")
+            if isinstance(gain_map, dict):
+                for feature, value in gain_map.items():
+                    gains.setdefault(str(feature), []).append(float(value))
+            shap_map = detail.get("shap_mean_abs")
+            if isinstance(shap_map, dict):
+                for feature, value in shap_map.items():
+                    shap_values.setdefault(str(feature), []).append(float(value))
+        features = sorted(set(gains) | set(shap_values))
+        rows = []
+        for feature in features:
+            gain_list = gains.get(feature, [])
+            shap_list = shap_values.get(feature, [])
+            rows.append(
+                {
+                    "run_id": self.run_id,
+                    "model": model,
+                    "setting": setting,
+                    "coin": coin,
+                    "seed": int(seed),
+                    "feature": feature,
+                    "gain_importance": float(np.mean(gain_list)) if gain_list else float("nan"),
+                    "shap_mean_abs": float(np.mean(shap_list)) if shap_list else float("nan"),
+                }
+            )
+        return pd.DataFrame(
+            rows,
+            columns=["run_id", "model", "setting", "coin", "seed", *FEATURE_IMPORTANCE_COLUMNS],
+        )
 
     def _execute(
         self,
@@ -411,20 +724,34 @@ class ExperimentRunner:
         coin: str,
         seed: int,
         fold_rows: list[FoldData],
+        *,
+        variant: str | None = None,
+        reported_model: str | None = None,
     ) -> RunResult:
         if model not in SUPPORTED_MODELS:
             raise ValueError(f"unsupported model: {model}")
         validate_setting(setting)
+        if model == "credsent_xgb" and setting != "C":
+            raise ValueError("credsent_xgb must be run under setting C")
         set_seed(seed)
+        model_label = reported_model or model
         prediction_frames: list[pd.DataFrame] = []
         regimes: list[str] = []
         fold_details: list[dict[str, Any]] = []
+        fold_simulations: list[dict[float, tuple[Any, np.ndarray]]] = []
+        shap_frames: list[pd.DataFrame] = []
         for fold_data in fold_rows:
-            frame, details, fold_regimes = self._predict_fold(model, setting, coin, seed, fold_data)
+            frame, details, fold_regimes, simulations, shap_frame = self._predict_fold(
+                model, setting, seed, fold_data, variant=variant
+            )
             prediction_frames.append(frame)
             regimes.extend(fold_regimes)
             fold_details.append(details)
+            fold_simulations.append(simulations)
+            if shap_frame is not None and not shap_frame.empty:
+                shap_frames.append(shap_frame)
         predictions = pd.concat(prediction_frames, ignore_index=True)
+        predictions["model"] = model_label
         validated_rows = []
         for row in predictions.to_dict("records"):
             validated = Prediction.model_validate(row)
@@ -436,21 +763,81 @@ class ExperimentRunner:
             pd.Series(regimes),
         )
         metric_frame.insert(0, "run_id", self.run_id)
-        metric_frame.insert(1, "model", model)
+        metric_frame.insert(1, "model", model_label)
         metric_frame.insert(2, "setting", setting)
         metric_frame.insert(3, "coin", coin)
         metric_frame.insert(4, "seed", int(seed))
         metric_frame = metric_frame[["run_id", "model", "setting", "coin", "seed", *METRIC_COLUMNS]]
+
+        slippages = list(fold_simulations[0].keys())
+        fee = float(self.config.backtest.fee)
+        backtest_rows: list[dict[str, Any]] = []
+        for slippage in slippages:
+            parts = [simulations[slippage] for simulations in fold_simulations]
+            combined = combine_backtests(parts, fee=fee, slippage=float(slippage))
+            row = {
+                "run_id": self.run_id,
+                "model": model_label,
+                "setting": setting,
+                "coin": coin,
+                "seed": int(seed),
+                **combined.as_dict(),
+            }
+            backtest_rows.append(row)
+        backtest_frame = pd.DataFrame(backtest_rows)
+
+        feature_importance = None
+        if model in {"xgboost", "credsent_xgb"}:
+            feature_graph = self._feature_importance_frame(
+                model_label, setting, coin, seed, fold_details
+            )
+            if not feature_graph.empty:
+                feature_importance = feature_graph
+        shap_values = None
+        if shap_frames:
+            shap_values = pd.concat(shap_frames, ignore_index=True)
+            shap_values.insert(0, "run_id", self.run_id)
+            shap_values["model"] = model_label
+            shap_values = shap_values[
+                ["run_id", "model", "setting", "coin", "seed", "fold", "timestamp_utc", "feature", "shap_value"]
+            ]
         return RunResult(
             run_id=self.run_id,
-            model=model,
+            model=model_label,
             setting=setting,
             coin=coin,
             seed=int(seed),
             predictions=predictions,
             metrics=metric_frame,
             details={"folds": fold_details},
+            backtest=backtest_frame,
+            feature_importance=feature_importance,
+            shap_values=shap_values,
         )
+
+    def _modes_for_model(
+        self,
+        model: str,
+        setting_list: Sequence[str],
+        available_settings: Sequence[str],
+        skipped: list[dict[str, str]],
+        coin: str,
+    ) -> list[str]:
+        if model in BASELINE_MODELS:
+            return []
+        if model == "credsent_xgb":
+            if "C" not in setting_list:
+                skipped.append(
+                    {
+                        "coin": coin,
+                        "model": model,
+                        "setting": ",".join(setting_list),
+                        "reason": "credsent_xgb requires setting C",
+                    }
+                )
+                return []
+            return [setting for setting in available_settings if setting == "C"]
+        return [setting for setting in available_settings if setting in {"A", "B", "C"}]
 
     def run_matrix(
         self,
@@ -460,7 +847,7 @@ class ExperimentRunner:
         coins: Sequence[str],
         seed: int,
     ) -> tuple[list[RunResult], list[dict[str, str]]]:
-        """Run every applicable model/setting/coin combination."""
+        """Run every applicable model/setting/coin/seed combination."""
         model_list = list(dict.fromkeys(models))
         setting_list = list(dict.fromkeys(settings))
         coin_list = list(dict.fromkeys(coins))
@@ -483,8 +870,6 @@ class ExperimentRunner:
                 selected_baselines = [model for model in model_list if model in BASELINE_MODELS]
                 for model in model_list:
                     if model in BASELINE_MODELS:
-                        # Baselines are setting-independent; record their B/C
-                        # skips once with only the selected baseline names.
                         if selected_baselines and model == selected_baselines[0]:
                             for setting in setting_list:
                                 if setting in {"B", "C"}:
@@ -507,20 +892,12 @@ class ExperimentRunner:
                                     "reason": reason,
                                 }
                             )
-            if not available_settings:
-                continue
-
-            need_sentiment_for_coin = any(setting in {"B", "C"} for setting in available_settings)
-            fold_rows = self._prepare_coin_folds(
-                coin,
-                available_settings,
-                need_sentiment=need_sentiment_for_coin,
-                seed=seed,
-            )
-
+            runnable_settings: dict[str, list[str]] = {}
             for model in model_list:
                 if model in BASELINE_MODELS:
-                    if "A" not in setting_list:
+                    if "A" in setting_list:
+                        runnable_settings[model] = ["A"]
+                    else:
                         skipped.append(
                             {
                                 "coin": coin,
@@ -529,16 +906,94 @@ class ExperimentRunner:
                                 "reason": "setting-independent baselines are reported once under setting A",
                             }
                         )
-                        continue
+                else:
+                    runnable_settings[model] = self._modes_for_model(
+                        model, setting_list, available_settings, skipped, coin
+                    )
+            if not any(runnable_settings.values()):
+                continue
+            need_sentiment_for_coin = any(
+                setting in {"B", "C"}
+                for settings_for_model in runnable_settings.values()
+                for setting in settings_for_model
+            )
+            fold_rows = self._prepare_coin_folds(
+                coin,
+                available_settings,
+                need_sentiment=need_sentiment_for_coin,
+                seed=seed,
+            )
+            for model in model_list:
+                modes = runnable_settings.get(model, [])
+                if not modes:
+                    continue
+                if model in BASELINE_MODELS:
                     results.append(self._execute(model, "A", coin, seed, fold_rows))
                     continue
-                for setting in available_settings:
-                    results.append(self._execute(model, setting, coin, seed, fold_rows))
+                if model in NEURAL_MODEL_SET:
+                    seeds = [seed + offset for offset in range(int(self.config.models.neural_seeds))]
+                else:
+                    seeds = [seed]
+                for setting in modes:
+                    for run_seed in seeds:
+                        results.append(self._execute(model, setting, coin, run_seed, fold_rows))
         if not results:
             reasons = "; ".join(
-                f"{item['coin']}/{item['model']}/{item['setting']}: {item['reason']}" for item in skipped
+                f"{item['coin']}/{item['model']}/{item['setting']}: {item['reason']}"
+                for item in skipped
             )
-            raise RuntimeError(f"no Phase 4 experiments could run: {reasons or 'no combinations selected'}")
+            raise RuntimeError(f"no experiments could run: {reasons or 'no combinations selected'}")
+        return results, skipped
+
+    def run_ablations(
+        self,
+        *,
+        coins: Sequence[str],
+        seed: int,
+        variants: Sequence[str] = ABLATION_VARIANTS,
+    ) -> tuple[list[RunResult], list[dict[str, str]]]:
+        """Run CredSent-XGB ablation variants (requires setting-C inputs)."""
+        coin_list = list(dict.fromkeys(coins))
+        variant_list = list(dict.fromkeys(variants))
+        for variant in variant_list:
+            if variant not in ABLATION_VARIANTS:
+                raise ValueError(f"unknown ablation variant: {variant}")
+        if not coin_list or not variant_list:
+            raise ValueError("coins and ablation variants must not be empty")
+        results: list[RunResult] = []
+        skipped: list[dict[str, str]] = []
+        if self.sentiment_reason is not None:
+            for coin in coin_list:
+                skipped.append(
+                    {
+                        "coin": coin,
+                        "model": "credsent_xgb_ablation",
+                        "setting": "C",
+                        "reason": self.sentiment_reason,
+                    }
+                )
+            return results, skipped
+        for coin in coin_list:
+            for variant in variant_list:
+                fold_rows = self._prepare_coin_folds(
+                    coin,
+                    ["C"],
+                    need_sentiment=True,
+                    seed=seed,
+                    variant=variant,
+                )
+                model_label = f"credsent_xgb_ablation_{variant}"
+                results.append(
+                    self._execute(
+                        "credsent_xgb",
+                        "C",
+                        coin,
+                        seed,
+                        fold_rows,
+                        variant=variant,
+                        reported_model=model_label,
+                    )
+                )
         return results, skipped
 
 
@@ -555,7 +1010,7 @@ def _json_safe(value: Any) -> Any:
 
 
 def summarize_metrics(metric_frame: pd.DataFrame) -> pd.DataFrame:
-    """Pivot long segment metrics into one row per model/setting/coin run."""
+    """Pivot long segment metrics into one row per model/setting/coin/seed run."""
     required = {
         "run_id",
         "model",
@@ -591,8 +1046,36 @@ def summarize_metrics(metric_frame: pd.DataFrame) -> pd.DataFrame:
         )
         summary = summary.merge(renamed, on=keys, how="left", validate="one_to_one")
     summary = summary.sort_values(["coin", "setting", "model", "seed"]).reset_index(drop=True)
-    ordered_columns = list(summary.columns)
-    return summary[ordered_columns]
+    return summary
+
+
+def aggregate_metrics(metric_frame: pd.DataFrame) -> pd.DataFrame:
+    """Mean/std across seeds per model/setting/coin/segment."""
+    required = {"model", "setting", "coin", "seed", "segment", "n", "mae", "rmse", "smape", "directional_accuracy"}
+    missing = required - set(metric_frame.columns)
+    if missing:
+        raise ValueError(f"metrics frame is missing columns: {sorted(missing)}")
+    if metric_frame.empty:
+        raise ValueError("metrics frame is empty")
+    rows: list[dict[str, Any]] = []
+    group_columns = ["model", "setting", "coin", "segment"]
+    for keys, group in metric_frame.groupby(group_columns, sort=True):
+        record: dict[str, Any] = dict(zip(group_columns, keys, strict=True))
+        record["n_seeds"] = int(group["seed"].nunique())
+        for column in ("n", "mae", "rmse", "smape", "directional_accuracy"):
+            values = pd.to_numeric(group[column], errors="coerce").to_numpy(dtype=float)
+            record[f"{column}_mean"] = float(np.mean(values))
+            record[f"{column}_std"] = (
+                float(np.std(values, ddof=1)) if len(values) > 1 else 0.0
+            )
+        rows.append(record)
+    aggregate = pd.DataFrame(rows)
+    order = {"overall": 0, "bull": 1, "bear": 2, "high-vol": 3}
+    aggregate["_segment_order"] = aggregate["segment"].map(order).fillna(99)
+    aggregate = aggregate.sort_values(
+        ["coin", "setting", "model", "_segment_order"]
+    ).drop(columns="_segment_order")
+    return aggregate.reset_index(drop=True)
 
 
 def write_run_results(
@@ -608,7 +1091,7 @@ def write_run_results(
     seed: int,
     results_dir: Path | None = None,
 ) -> Path:
-    """Write predictions, metrics and run metadata under results/<run_id>/."""
+    """Write predictions, metrics, backtests, importances and metadata."""
     if not results:
         raise ValueError("no results to write")
     output_root = results_dir if results_dir is not None else Path(base_dir) / config.data.results_dir
@@ -618,6 +1101,29 @@ def write_run_results(
     metric_frame = pd.concat([result.metrics for result in results], ignore_index=True)
     predictions.to_parquet(run_dir / PREDICTIONS_FILENAME, index=False)
     metric_frame.to_parquet(run_dir / METRICS_FILENAME, index=False)
+    backtests = [result.backtest for result in results if result.backtest is not None and not result.backtest.empty]
+    if backtests:
+        pd.concat(backtests, ignore_index=True).to_parquet(
+            run_dir / BACKTEST_FILENAME, index=False
+        )
+    feature_tables = [
+        result.feature_importance
+        for result in results
+        if result.feature_importance is not None and not result.feature_importance.empty
+    ]
+    if feature_tables:
+        pd.concat(feature_tables, ignore_index=True).to_parquet(
+            run_dir / FEATURE_IMPORTANCE_FILENAME, index=False
+        )
+    shap_tables = [
+        result.shap_values
+        for result in results
+        if result.shap_values is not None and not result.shap_values.empty
+    ]
+    if shap_tables:
+        pd.concat(shap_tables, ignore_index=True).to_parquet(
+            run_dir / SHAP_VALUES_FILENAME, index=False
+        )
 
     git_hash, git_dirty = _git_state(Path(base_dir))
     metadata: dict[str, Any] = {
@@ -651,6 +1157,72 @@ def write_run_results(
     return run_dir
 
 
+def write_ablation_results(
+    results: Sequence[RunResult],
+    *,
+    run_dir: Path,
+    skipped: Sequence[dict[str, str]] = (),
+) -> None:
+    """Write ablation metrics/backtests and append them to run metadata."""
+    run_dir = Path(run_dir)
+    run_dir.mkdir(parents=True, exist_ok=True)
+    metadata_path = run_dir / METADATA_FILENAME
+    metadata: dict[str, Any] = {}
+    if metadata_path.exists():
+        metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+    if results:
+        metric_frame = pd.concat([result.metrics for result in results], ignore_index=True)
+        metric_frame.to_parquet(run_dir / ABLATION_METRICS_FILENAME, index=False)
+        backtests = [
+            result.backtest
+            for result in results
+            if result.backtest is not None and not result.backtest.empty
+        ]
+        if backtests:
+            pd.concat(backtests, ignore_index=True).to_parquet(
+                run_dir / ABLATION_BACKTEST_FILENAME, index=False
+            )
+        feature_tables = [
+            result.feature_importance
+            for result in results
+            if result.feature_importance is not None and not result.feature_importance.empty
+        ]
+        if feature_tables:
+            pd.concat(feature_tables, ignore_index=True).to_parquet(
+                run_dir / ABLATION_FEATURE_IMPORTANCE_FILENAME, index=False
+            )
+        shap_tables = [
+            result.shap_values
+            for result in results
+            if result.shap_values is not None and not result.shap_values.empty
+        ]
+        if shap_tables:
+            pd.concat(shap_tables, ignore_index=True).to_parquet(
+                run_dir / "ablation_shap_values.parquet", index=False
+            )
+    metadata["ablations"] = {
+        "skipped": list(skipped),
+        "variant_definitions": {
+            name: spec.description for name, spec in ABLATION_SPECS.items()
+        },
+        "results": [
+            {
+                "model": result.model,
+                "setting": result.setting,
+                "coin": result.coin,
+                "seed": result.seed,
+                "n_predictions": int(len(result.predictions)),
+                "details": result.details,
+            }
+            for result in results
+        ],
+    }
+    metadata_path.write_text(
+        json.dumps(_json_safe(metadata), indent=2, sort_keys=True) + "\n",
+        encoding="utf-8",
+    )
+
+
 def run_experiment(
     model: str,
     setting: str,
@@ -669,9 +1241,10 @@ def run_experiment(
     if base_dir is None:
         base_dir = config_file.resolve().parent.parent
     runner = ExperimentRunner(config, Path(base_dir), run_id=run_id)
-    return runner.run_matrix(
+    results, _ = runner.run_matrix(
         models=[model],
         settings=[setting],
         coins=[coin],
         seed=seed,
-    )[0][0]
+    )
+    return results[0]

@@ -15,3 +15,9 @@ class Forecast:
     y_hat_return: np.ndarray
     p_up: np.ndarray
     details: dict[str, Any] = field(default_factory=dict)
+    # Validation-slice probabilities from the same training-fold fit, used
+    # only for tuning the backtest threshold inside the training fold.
+    validation_p_up: np.ndarray | None = None
+    # Exact TreeSHAP test-set contributions (n_test, n_features) for tree models.
+    feature_names: list[str] | None = None
+    shap_values: np.ndarray | None = None
