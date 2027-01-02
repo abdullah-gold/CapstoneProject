@@ -41,6 +41,7 @@ python -m ruff check app tests               # lint (configuration in ruff.toml)
 python -m unittest tests.test_http -v        # HTTP level, needs fastapi and httpx
 python -m unittest tests.test_phase7 -v      # Phase 7 DB/WebSocket/auth/trading checks
 python -m unittest tests.test_live_market -v # live Binance source (mocked network)
+python -m unittest tests.test_frontend_contract -v # frontend live-client path/shape contract
 
 # Optional PostgreSQL integration run against a disposable database whose name contains "test":
 TEST_DATABASE_URL=postgresql://user:pass@localhost:5432/cryptoverse_test \
