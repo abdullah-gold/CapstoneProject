@@ -33,8 +33,9 @@ results only.
   small-sample correction and Holm adjustment, six CredSent-XGB ablations with
   bot-filter precision/recall and removed shares, exact TreeSHAP values and
   feature importance, optional split-conformal prediction intervals with
-  coverage/width summaries, and `report` generation (`report.md`,
-  `report.json` and summary tables).
+  coverage/width summaries, optional CRSF-Net (setting-C two-branch GRU with
+  regime gate, synthetic verification only), and `report` generation
+  (`report.md`, `report.json` and summary tables).
 - **Phase 3:** hourly news/crowd stream features (`S`, `dS`, `D`, `A`,
   `S_plain`, `missing`), causal influencer beta estimation and decaying
   signal, training-window regime cut-offs, hourly feature table with schema
@@ -83,7 +84,7 @@ research/
     regime/     regime.py
     evaluation/ walk_forward.py, metrics.py, backtest.py, dm_test.py,
                 ablation.py, intervals.py, experiment.py, report.py
-    models/     base.py, baselines.py, ml.py, dl.py, credsent_xgb.py
+    models/     base.py, baselines.py, ml.py, dl.py, crsf_net.py, credsent_xgb.py
     api/        main.py, schemas.py, service.py, dependencies.py, routes/
     utils/
   scripts/  export_bot_label_sample.py, generate_demo_data.py
@@ -210,11 +211,17 @@ and `api`.
 ## Phase 5 models, backtest, ablations and report
 
 `make train` now supports the full model matrix: `naive`, `arima`, `xgboost`,
-`svr`, `lstm`, `gru`, `transformer` and `credsent_xgb`. Neural models use
-24-bar sequences, multi-task Huber + BCE loss, chronological validation early
-stopping inside each training fold, 5 seeds by default and are reported as
-mean ± std across seeds. Every model except setting-independent naive/ARIMA
-baselines runs under settings A/B/C; `credsent_xgb` runs only under setting C.
+`svr`, `lstm`, `gru`, `transformer`, `credsent_xgb` and the optional
+`crsf_net`. Neural models use 24-bar sequences, multi-task Huber + BCE loss,
+chronological validation early stopping inside each training fold, 5 seeds by
+default and are reported as mean ± std across seeds. Every model except
+setting-independent naive/ARIMA baselines runs under settings A/B/C;
+`credsent_xgb` runs only under setting C. `crsf_net` is the optional
+two-branch GRU (market and sentiment branches) with a sigmoid gate on
+`[h_market; h_sentiment; regime]`; it also runs only under setting C and
+reports gate diagnostics in run metadata. It is verified on the clearly
+labelled synthetic demo and test fixtures only because approved real
+setting-C inputs are still blocked.
 
 ```bash
 # Example full matrix on the clearly synthetic demo data (BTC/ETH/SOL):

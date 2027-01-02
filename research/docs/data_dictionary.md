@@ -124,6 +124,10 @@ subreddit value with fallback to `crowd.default`, influencer by
   when both values are zero; a zero forecast gives 200% when `y_true != 0`.
 - `directional_accuracy`: share of rows where `(y_hat > 0)` equals
   `(y_true > 0)`.
+- CRSF-Net gate: `g = sigmoid(W [h_market; h_sentiment; one_hot(regime)] + b)`,
+  fused hidden state `g * h_market + (1 - g) * h_sentiment`; regime codes are
+  `bear=0`, `bull=1`, `high-vol=2`. Setting-C only; market and sentiment
+  branch feature groups are disjoint from the regime gate input.
 - Regime segments use the feature-table `regime` label for each test bar.
 - Conformal interval: symmetric bounds `y_hat ± q`, where `q` is the
   split-conformal quantile of absolute calibration residuals `|y_true - y_hat|`

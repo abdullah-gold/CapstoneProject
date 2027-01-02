@@ -172,7 +172,7 @@ present. Targets are null for the last bar (no next bar yet).
 | Field | Type | Definition |
 | --- | --- | --- |
 | `run_id` | string | Run identifier linking to metadata |
-| `model` | string | Model name, e.g. `naive`, `arima`, `xgboost`, `lstm`, `credsent_xgb` |
+| `model` | string | Model name, e.g. `naive`, `arima`, `xgboost`, `lstm`, `transformer`, `credsent_xgb`, `crsf_net` |
 | `setting` | `A \| B \| C` | Input setting |
 | `coin` | string | Asset symbol |
 | `fold` | integer >= 0 | Walk-forward fold index |

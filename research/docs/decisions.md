@@ -525,6 +525,41 @@ Date: 2027-01-01 (Phase 0, updated for Phases 1-6)
   time-series exchangeability is not guaranteed, so coverage is a diagnostic
   and not a research claim.
 
+## CRSF-Net optional extension decisions
+
+- **Architecture and scope.** `crsf_net` is the master prompt's optional
+  two-branch GRU with a regime gate. It runs only under setting C (like
+  `credsent_xgb`), so settings A/B are skipped visibly with the reason
+  "crsf_net requires setting C". The market branch consumes the setting-A
+  market feature columns; the sentiment branch consumes the setting-C stream,
+  influencer (when enabled), and regime-interaction columns; the regime column
+  is excluded from both branches and passed separately as a categorical code
+  (`bear=0`, `bull=1`, `high-vol=2`).
+- **Gate and heads.** Each branch is a GRU over the configured 24-bar
+  sequence with the shared DL hidden size/layers/dropout and its last hidden
+  state `h_market`/`h_sentiment`. A linear layer reads
+  `[h_market; h_sentiment; one_hot(regime)]`, passes through a sigmoid to
+  produce the per-sample gate `g`, and the fused representation is
+  `g * h_market + (1 - g) * h_sentiment`. Shared linear return and direction
+  heads are trained with Huber loss on fit-scaled returns plus BCE on
+  direction, using chronological validation early stopping and multiple neural
+  seeds like the other neural models.
+- **Leakage and intervals.** Separate market and sentiment StandardScalers and
+  return-target statistics are fit only on the fit slice; validation is used
+  only for early stopping. Test and calibration sequences never enter fitting
+  or scaling. Calibration forecasts are produced for split-conformal
+  intervals when `--intervals` is enabled, using the same fold-local
+  calibration slice as other models. Per-fold metadata records branch feature
+  counts, architecture, gate configuration and mean gate values on validation
+  and test rows.
+- **Verification.** `make test` and `make lint` pass (112 tests), including
+  CRSF-Net reproducibility, bounded probabilities, branch-shape/regime
+  validation, calibration forecasts, setting-C-only skip behavior, and an
+  end-to-end synthetic CLI train/report run with intervals. CRSF-Net has not
+  run on real data because real settings B/C remain blocked on approved
+  posts, labels and FinBERT scores; synthetic results are pipeline checks
+  only and not research evidence.
+
 ## Phase 6 read-only API decisions
 
 - **Scope and storage.** `src/cryptoverse/api/` is a read-only FastAPI layer
@@ -650,4 +685,6 @@ only serves stored outputs and saved-model smoke predictions (no production
 auth, persistent rate limiting or live data); it is not a deployed service
 and adds no research findings. Optional conformal interval coverage on real
 setting-A data is a pipeline diagnostic, not evidence of calibrated
-uncertainty or improved forecasts.
+uncertainty or improved forecasts. CRSF-Net is implemented and tested only on
+labelled synthetic fixtures/demo data; no real CRSF-Net or settings B/C result
+is claimed.

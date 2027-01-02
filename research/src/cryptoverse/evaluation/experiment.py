@@ -15,7 +15,11 @@ import pandas as pd
 
 from ..config import AppConfig, load_config, load_source_trust
 from ..features.build_table import build_feature_table, merge_post_tables
-from ..features.market_features import compute_market_features, load_bars_from_raw
+from ..features.market_features import (
+    compute_market_features,
+    load_bars_from_raw,
+    market_feature_columns,
+)
 from ..features.settings_abc import encode_setting_features, validate_setting
 from ..filtering.labelling import load_bot_labels
 from ..filtering.pipeline import filter_posts, raw_posts_frame
@@ -24,6 +28,7 @@ from ..ingest.storage import read_raw_posts
 from ..models.base import Forecast
 from ..models.baselines import predict_arima, predict_naive
 from ..models.credsent_xgb import fit_predict_credsent_xgb
+from ..models.crsf_net import fit_predict_crsf_net
 from ..models.dl import NEURAL_MODELS, build_sequence_windows, fit_predict_neural
 from ..models.ml import fit_predict_xgboost, fit_svr_model, predict_svr, split_train_validation
 from ..schemas import Prediction
@@ -61,10 +66,12 @@ SUPPORTED_MODELS = (
     "lstm",
     "gru",
     "transformer",
+    "crsf_net",
     "credsent_xgb",
 )
 BASELINE_MODELS = frozenset({"naive", "arima"})
 NEURAL_MODEL_SET = frozenset(NEURAL_MODELS)
+MULTI_SEED_MODELS = frozenset((*NEURAL_MODELS, "crsf_net"))
 PREDICTION_COLUMNS = list(Prediction.model_fields)
 SCORED_FILENAME = "scored_posts.parquet"
 BOT_LABELS_FILENAME = "bot_labels.csv"
@@ -480,6 +487,62 @@ class ExperimentRunner:
         kept = frame.loc[valid].reset_index(drop=True)
         return windows[valid], kept
 
+    def _crsf_sequences(
+        self,
+        fold_data: FoldData,
+        frame: pd.DataFrame,
+        variant: str | None,
+        *,
+        require_all: bool,
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray, pd.DataFrame]:
+        """Build market/sentiment sequence windows plus per-sample regime codes."""
+        if fold_data.context is None:
+            raise RuntimeError("fold context rows are required for CRSF-Net")
+        encoded = self._encode_features(fold_data.context, "C", variant)
+        if "regime" not in encoded.columns:
+            raise RuntimeError("CRSF-Net requires the setting-C regime column")
+        market_columns = [
+            column
+            for column in market_feature_columns(self.config.features.return_lags_hours)
+            if column in encoded.columns
+        ]
+        sentiment_columns = [
+            column
+            for column in encoded.columns
+            if column not in market_columns and column != "regime"
+        ]
+        if not market_columns or not sentiment_columns:
+            raise RuntimeError("CRSF-Net requires non-empty market and sentiment feature branches")
+        context_timestamps = pd.DatetimeIndex(
+            pd.to_datetime(fold_data.context["_timestamp"], utc=True)
+        )
+        target_timestamps = pd.DatetimeIndex(pd.to_datetime(frame["_timestamp"], utc=True))
+        windows, valid = build_sequence_windows(
+            encoded.to_numpy(dtype=float),
+            context_timestamps,
+            target_timestamps,
+            int(self.config.features.sequence_length),
+            freq=self.config.data.frequency,
+        )
+        if require_all and not bool(valid.all()):
+            missing = int((~valid).sum())
+            raise RuntimeError(
+                f"not enough contiguous {self.config.features.sequence_length}-bar history "
+                f"for {missing} CRSF-Net test rows; check the market feature warm-up"
+            )
+        kept = frame.loc[valid].reset_index(drop=True)
+        selected = windows[valid]
+        columns = list(encoded.columns)
+        market_index = [columns.index(column) for column in market_columns]
+        sentiment_index = [columns.index(column) for column in sentiment_columns]
+        regime_index = columns.index("regime")
+        market = selected[:, :, market_index]
+        sentiment = selected[:, :, sentiment_index]
+        regime_values = selected[:, -1, regime_index]
+        if not np.isin(regime_values, [0.0, 1.0, 2.0]).all():
+            raise RuntimeError("CRSF-Net regime codes must be 0, 1 or 2")
+        return market, sentiment, regime_values.astype(int), kept
+
     def _save_model_artifact(
         self,
         forecast: Forecast,
@@ -594,6 +657,55 @@ class ExperimentRunner:
                 )
             validation_p_up = np.asarray(validation_forecast.p_up, dtype=float)
             val_returns = val_frame["target_return"].to_numpy(dtype=float)
+            forecast_details = dict(forecast.details)
+        elif model == "crsf_net":
+            if setting != "C":
+                raise ValueError("crsf_net must be run under setting C")
+            X_market_fit, X_sentiment_fit, regime_fit, fit_used = self._crsf_sequences(
+                fold_data, fit_frame, variant, require_all=False
+            )
+            if len(X_market_fit) < 2:
+                raise RuntimeError("crsf_net has fewer than 2 training sequences with full history")
+            X_market_val, X_sentiment_val, regime_val, val_used = self._crsf_sequences(
+                fold_data, val_frame, variant, require_all=False
+            )
+            if len(X_market_val) < 1:
+                raise RuntimeError("crsf_net has no validation sequences with full history")
+            X_market_test, X_sentiment_test, regime_test, _ = self._crsf_sequences(
+                fold_data, test_frame, variant, require_all=True
+            )
+            X_market_cal = None
+            X_sentiment_cal = None
+            regime_cal = None
+            if calibration_frame is not None:
+                X_market_cal, X_sentiment_cal, regime_cal, cal_used = self._crsf_sequences(
+                    fold_data, calibration_frame, variant, require_all=False
+                )
+                if len(X_market_cal) < 1:
+                    raise RuntimeError("crsf_net has no calibration sequences with full history")
+                calibration_targets = cal_used["target_return"].to_numpy(dtype=float)
+            forecast = fit_predict_crsf_net(
+                X_market_fit,
+                X_sentiment_fit,
+                regime_fit,
+                fit_used["target_return"].to_numpy(dtype=float),
+                fit_used["target_direction"].to_numpy(dtype=int),
+                X_market_val,
+                X_sentiment_val,
+                regime_val,
+                val_used["target_return"].to_numpy(dtype=float),
+                val_used["target_direction"].to_numpy(dtype=int),
+                X_market_test,
+                X_sentiment_test,
+                regime_test,
+                self.config.models.dl,
+                seed,
+                X_market_calibration=X_market_cal,
+                X_sentiment_calibration=X_sentiment_cal,
+                regime_calibration=regime_cal,
+            )
+            validation_p_up = forecast.validation_p_up
+            val_returns = val_used["target_return"].to_numpy(dtype=float)
             forecast_details = dict(forecast.details)
         elif model in NEURAL_MODEL_SET:
             X_fit, fit_used = self._neural_sequences(
@@ -882,8 +994,8 @@ class ExperimentRunner:
         if model not in SUPPORTED_MODELS:
             raise ValueError(f"unsupported model: {model}")
         validate_setting(setting)
-        if model == "credsent_xgb" and setting != "C":
-            raise ValueError("credsent_xgb must be run under setting C")
+        if model in {"credsent_xgb", "crsf_net"} and setting != "C":
+            raise ValueError(f"{model} must be run under setting C")
         set_seed(seed)
         model_label = reported_model or model
         prediction_frames: list[pd.DataFrame] = []
@@ -997,14 +1109,14 @@ class ExperimentRunner:
     ) -> list[str]:
         if model in BASELINE_MODELS:
             return []
-        if model == "credsent_xgb":
+        if model in {"credsent_xgb", "crsf_net"}:
             if "C" not in setting_list:
                 skipped.append(
                     {
                         "coin": coin,
                         "model": model,
                         "setting": ",".join(setting_list),
-                        "reason": "credsent_xgb requires setting C",
+                        "reason": f"{model} requires setting C",
                     }
                 )
                 return []
@@ -1102,7 +1214,7 @@ class ExperimentRunner:
                 if model in BASELINE_MODELS:
                     results.append(self._execute(model, "A", coin, seed, fold_rows))
                     continue
-                if model in NEURAL_MODEL_SET:
+                if model in MULTI_SEED_MODELS:
                     seeds = [seed + offset for offset in range(int(self.config.models.neural_seeds))]
                 else:
                     seeds = [seed]
