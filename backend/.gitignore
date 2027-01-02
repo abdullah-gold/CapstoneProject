@@ -5,3 +5,5 @@ __pycache__/
 *.db-shm
 .env
 .venv/
+.pytest_cache/
+.ruff_cache/

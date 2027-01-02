@@ -44,6 +44,8 @@ jobs:
             backend/requirements-dev.txt
       - name: Install backend dependencies
         run: python -m pip install -r requirements.txt -r requirements-dev.txt
+      - name: Lint
+        run: python -m ruff check app tests
       - name: Test
         run: python -m unittest discover -s tests -v
 

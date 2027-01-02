@@ -10,6 +10,7 @@ except ImportError:  # pragma: no cover
     TestClient = None
 
 from app.config import Settings
+from app.middleware import TOO_LARGE_DETAIL
 
 
 @unittest.skipIf(TestClient is None, "fastapi and httpx are not installed")
@@ -33,9 +34,32 @@ class HttpTests(unittest.TestCase):
         r = self.client.get("/v1/markets/assets")
         self.assertEqual(r.status_code, 200)
         self.assertEqual(r.headers["x-content-type-options"], "nosniff")
+        self.assertEqual(r.headers["x-frame-options"], "DENY")
+        self.assertEqual(r.headers["referrer-policy"], "no-referrer")
+        self.assertEqual(r.headers["permissions-policy"], "camera=(), microphone=(), geolocation=()")
         self.assertEqual(r.headers["cache-control"], "public, max-age=15")
         self.assertEqual(self.client.get("/v1/trading/orderbook/BTC").status_code, 200)
         self.assertEqual(self.client.get("/health").json()["status"], "ok")
+
+    def test_oversized_request_bodies_are_rejected(self):
+        r = self.client.post(
+            "/v1/auth/register",
+            json={"name": "x" * 1_100_000, "email": "big@example.com", "password": "longenough1"},
+        )
+        self.assertEqual(r.status_code, 413)
+        self.assertEqual(r.json(), {"detail": TOO_LARGE_DETAIL})
+        self.assertEqual(r.headers["x-content-type-options"], "nosniff")
+        self.assertEqual(r.headers["x-frame-options"], "DENY")
+
+        # Chunked bodies have no Content-Length; the buffered cap still applies.
+        chunks = (b"x" * 600_000 for _ in range(2))
+        r = self.client.post(
+            "/v1/auth/register",
+            content=chunks,
+            headers={"Content-Type": "application/json"},
+        )
+        self.assertEqual(r.status_code, 413)
+        self.assertEqual(r.json(), {"detail": TOO_LARGE_DETAIL})
 
     def test_private_endpoints_need_a_valid_token(self):
         for path in ("/v1/portfolio", "/v1/forecast/BTC", "/v1/trading/account", "/v1/community/posts", "/v1/live/streams"):

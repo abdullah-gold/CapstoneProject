@@ -1,4 +1,3 @@
-import sqlite3
 import unittest
 
 from app import accounts, assistant, community, forecast, live, market, passwords, sentiment, tokens, trading
@@ -31,6 +30,22 @@ class SecurityTests(unittest.TestCase):
         self.assertTrue(r.allow("k", 3, 60, now=61))  # oldest hit expired
         self.assertTrue(r.allow("other", 3, 60, now=10))
 
+    def test_rate_limiter_bounds_tracked_keys(self):
+        limiter = RateLimiter(max_keys=3)
+        for i in range(10):
+            self.assertTrue(limiter.allow(f"key-{i}", 1, 60, now=0))
+        self.assertEqual(limiter.key_count, 3)
+
+        # Expired keys are pruned before active least-recently-used keys are evicted.
+        limiter = RateLimiter(max_keys=2)
+        self.assertTrue(limiter.allow("old", 1, 1, now=0))
+        self.assertTrue(limiter.allow("new-1", 1, 60, now=10))
+        self.assertTrue(limiter.allow("new-2", 1, 60, now=10))
+        self.assertEqual(limiter.key_count, 2)
+        self.assertTrue(limiter.allow("old", 1, 60, now=10))
+        with self.assertRaises(ValueError):
+            RateLimiter(max_keys=0)
+
     def test_production_refuses_unsafe_settings(self):
         with self.assertRaises(RuntimeError):
             Settings(env="production", secret_key="short").validate()
@@ -48,6 +63,22 @@ class SecurityTests(unittest.TestCase):
                 data_source="live",
                 live_market_base_url="ftp://example.com",
             ).validate()
+
+    def test_settings_reject_unsafe_limits_and_origins(self):
+        base = {"env": "test", "secret_key": "k" * 40}
+        for ttl in (0, -1, 24 * 365 + 1):
+            with self.assertRaises(RuntimeError):
+                Settings(**base, token_ttl_hours=ttl).validate()
+        for body_limit in (0, 1024 * 1024 * 10 + 1):
+            with self.assertRaises(RuntimeError):
+                Settings(**base, max_request_body_bytes=body_limit).validate()
+        with self.assertRaises(RuntimeError):
+            Settings(**base, database_path="", database_url="").validate()
+        with self.assertRaises(RuntimeError):
+            Settings(**base, live_market_base_url="https://").validate()
+        with self.assertRaises(RuntimeError):
+            Settings(**base, cors_origins=("https://example.com/path",)).validate()
+        Settings(**base, cors_origins=("*", "http://localhost:3000")).validate()
 
 
 class AccountTests(DbCase, unittest.TestCase):

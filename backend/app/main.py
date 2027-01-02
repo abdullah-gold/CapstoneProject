@@ -8,6 +8,7 @@ from fastapi.responses import JSONResponse
 from . import community, db, live_market, market, ws
 from .config import Settings
 from .errors import ApiError
+from .middleware import RequestBodyLimitMiddleware
 from .ratelimit import RateLimiter
 from .routes import router
 
@@ -46,6 +47,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         finally:
             conn.close()
 
+    app.add_middleware(RequestBodyLimitMiddleware, max_bytes=settings.max_request_body_bytes)
+
     if settings.cors_origins:
         app.add_middleware(
             CORSMiddleware,
@@ -69,6 +72,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def security_headers(request: Request, call_next):
         response = await call_next(request)
         response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["X-Frame-Options"] = "DENY"
+        response.headers["Referrer-Policy"] = "no-referrer"
+        response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
         public = request.method == "GET" and request.url.path.startswith(PUBLIC_CACHE)
         response.headers["Cache-Control"] = "public, max-age=15" if public else "no-store"
         return response

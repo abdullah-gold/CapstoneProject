@@ -35,8 +35,9 @@ Docs for developers: http://localhost:8000/docs (disabled in production). Health
 check: `/health` (includes `database` and `timescale` metadata). Tests:
 
 ```
-python -m unittest tests.test_core -v        # 29 tests, standard library only
+python -m unittest tests.test_core -v        # standard library only
 pip install -r requirements-dev.txt
+python -m ruff check app tests               # lint (configuration in ruff.toml)
 python -m unittest tests.test_http -v        # HTTP level, needs fastapi and httpx
 python -m unittest tests.test_phase7 -v      # Phase 7 DB/WebSocket/auth/trading checks
 python -m unittest tests.test_live_market -v # live Binance source (mocked network)
@@ -45,6 +46,9 @@ python -m unittest tests.test_live_market -v # live Binance source (mocked netwo
 TEST_DATABASE_URL=postgresql://user:pass@localhost:5432/cryptoverse_test \
   python -m unittest tests.test_phase7 -v
 ```
+
+CI runs the backend lint plus the SQLite test suite, and a separate PostgreSQL
+16 service job runs the Phase 7 database/app tests with `TEST_DATABASE_URL`.
 
 The PostgreSQL tests reset the public schema of the test database before each
 test, so they refuse any database whose name does not contain `test`.
@@ -154,8 +158,11 @@ upstream outages as error messages/503 without falling back to demo values.
 - Every private query is filtered by the user id from the token. Order numbers are per user. Tests check that users cannot read or change each other's orders and streams.
 - SQL uses parameters only. Post text is stored as plain text and the web app never renders it as HTML.
 - Sign-in: constant-time password check (also for unknown emails), generic error message, limit of 5 attempts per minute per email and visitor, and 30 per minute per visitor. Registration: 10 per minute per visitor. Assistant: 20 messages per minute per user. Posting: 5 per minute per user.
-- The rate limiter lives in memory, so it works for one process only. With several workers or servers, use Redis or the reverse proxy.
+- The rate limiter lives in memory, so it works for one process only. With several workers or servers, use Redis or the reverse proxy. Tracked keys are capped (including expired-key pruning and LRU eviction) so one-off login emails cannot grow memory without bound.
 - The visitor address comes from `X-Forwarded-For`. The web app forwards it. Start uvicorn with `--proxy-headers --forwarded-allow-ips=<web server address>` so the header is trusted only from that server.
+- Request bodies above `MAX_REQUEST_BODY_BYTES` (default 1,000,000) receive a JSON `413`, including chunked bodies without a `Content-Length`. Keep a matching limit at the reverse proxy as well.
+- Every response sets `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, `Permissions-Policy` for camera/microphone/geolocation, and `Cache-Control` (`no-store` except the explicit public GET cache paths).
+- Settings reject non-finite numbers, invalid token lifetimes/body limits, malformed CORS origins, missing database targets and non-HTTP(S) live-market URLs before the app starts.
 - Paper money uses floats rounded to 8 decimals. A real-money system must use decimals or integer minor units, an audit log, and idempotency keys.
 - Database credentials belong in `.env` only (`DATABASE_URL` / `POSTGRES_PASSWORD`); never commit them. The app exposes only `/health` database type/extension metadata, not connection details.
-- Not included yet: email verification, password reset, token revocation (tokens last `TOKEN_TTL_HOURS`), HTTPS (use a reverse proxy), request size limits at the proxy, backups, and TimescaleDB-specific retention/compression policies.
+- Not included yet: email verification, password reset, token revocation (tokens last `TOKEN_TTL_HOURS`), HTTPS (use a reverse proxy), backups, and TimescaleDB-specific retention/compression policies. Set proxy request limits too, especially for slow or very large uploads.

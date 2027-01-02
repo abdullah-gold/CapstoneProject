@@ -32,9 +32,9 @@ For live mode, set `NEXT_PUBLIC_DATA_MODE=live` and `NEXT_PUBLIC_API_BASE_URL=ht
 
 - research: `uv sync` with dev/ml/dl/api extras, then `make lint` and `make test`
   from `research/`.
-- backend: unit/HTTP/WebSocket tests against SQLite, plus a separate PostgreSQL
-  16 service job that runs the Phase 7 database/migration tests with
-  `TEST_DATABASE_URL`.
+- backend: ruff lint plus unit/HTTP/WebSocket tests against SQLite, then a
+  separate PostgreSQL 16 service job that runs the Phase 7 database/migration
+  tests with `TEST_DATABASE_URL`.
 
 Frontend checks are intentionally not part of this workflow yet.
 

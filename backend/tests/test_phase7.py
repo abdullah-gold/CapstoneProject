@@ -52,14 +52,34 @@ class SettingsPhase7Tests(unittest.TestCase):
         Settings(env="test", secret_key="k" * 40, database_url="postgres://u@localhost/db").validate()
 
     def test_env_parsing_for_phase7_settings(self):
-        old = {k: os.environ.get(k) for k in ("DATABASE_URL", "WS_PRICE_INTERVAL_SECONDS")}
+        keys = (
+            "DATABASE_URL",
+            "WS_PRICE_INTERVAL_SECONDS",
+            "CORS_ORIGINS",
+            "MAX_REQUEST_BODY_BYTES",
+            "TOKEN_TTL_HOURS",
+        )
+        old = {k: os.environ.get(k) for k in keys}
         try:
             os.environ["DATABASE_URL"] = "postgresql://u@localhost/db"
             os.environ["WS_PRICE_INTERVAL_SECONDS"] = "2.5"
+            os.environ["CORS_ORIGINS"] = " https://app.example.com/ , http://localhost:3000 "
+            os.environ["MAX_REQUEST_BODY_BYTES"] = "250000"
+            os.environ["TOKEN_TTL_HOURS"] = "24"
             s = Settings.from_env()
             self.assertEqual(s.database_url, "postgresql://u@localhost/db")
             self.assertEqual(s.ws_price_interval_seconds, 2.5)
+            self.assertEqual(s.cors_origins, ("https://app.example.com", "http://localhost:3000"))
+            self.assertEqual(s.max_request_body_bytes, 250000)
+            self.assertEqual(s.token_ttl_hours, 24)
             os.environ["WS_PRICE_INTERVAL_SECONDS"] = "bad"
+            with self.assertRaises(RuntimeError):
+                Settings.from_env()
+            os.environ["WS_PRICE_INTERVAL_SECONDS"] = "nan"
+            with self.assertRaises(RuntimeError):
+                Settings.from_env()
+            os.environ["WS_PRICE_INTERVAL_SECONDS"] = "2.5"
+            os.environ["TOKEN_TTL_HOURS"] = "not-an-int"
             with self.assertRaises(RuntimeError):
                 Settings.from_env()
         finally:

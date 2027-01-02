@@ -8,9 +8,9 @@ shapes stay the same so the frontend contract does not change.
 import math
 import random
 import time
+from datetime import UTC, datetime
 
 from .util import iso
-from datetime import datetime, timezone
 
 # symbol, name, price (USDT), 24h change %, volatility, category, is_new
 _ROWS = [
@@ -131,8 +131,11 @@ def cycle(now: float | None = None) -> dict:
     """The 4-hour forecast and sentiment cycle: last run and next run."""
     step = 4 * 3600
     last = int((time.time() if now is None else now) // step * step)
-    f = lambda t: iso(datetime.fromtimestamp(t, timezone.utc))  # noqa: E731
-    return {"updatedAt": f(last), "nextRunAt": f(last + step)}
+
+    def stamp(timestamp: float) -> str:
+        return iso(datetime.fromtimestamp(timestamp, UTC))
+
+    return {"updatedAt": stamp(last), "nextRunAt": stamp(last + step)}
 
 
 def overview() -> dict:

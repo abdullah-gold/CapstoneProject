@@ -53,7 +53,7 @@ class LiveMarket:
     def _get_json(self, path: str, params: dict[str, Any]) -> Any:
         url = f"{self.base_url}{path}?{urlencode(params)}"
         request = Request(url, headers={"User-Agent": "CryptoVerse/1.0", "Accept": "application/json"})
-        with urlopen(request, timeout=self.timeout_seconds) as response:  # noqa: S310 - configured base URL
+        with urlopen(request, timeout=self.timeout_seconds) as response:
             return json.loads(response.read().decode("utf-8"))
 
     def _safe_get(self, path: str, params: dict[str, Any]) -> Any:
