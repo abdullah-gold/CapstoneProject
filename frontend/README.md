@@ -15,6 +15,11 @@ npx playwright install chromium
 npm run test:e2e
 ```
 
+CI (`.github/workflows/ci.yml`) runs `npm ci`, `npm run lint`,
+`npm run typecheck` and `npm run build` on Node 22 in demo mode. Playwright e2e
+(`npm run test:e2e`) remains available locally and builds/serves its own
+production app.
+
 ## Rules
 
 - No simulated numbers in live mode. Demo data always carries the "Demo data" badge (`NEXT_PUBLIC_DATA_MODE`).

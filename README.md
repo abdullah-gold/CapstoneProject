@@ -35,7 +35,8 @@ For live mode, set `NEXT_PUBLIC_DATA_MODE=live` and `NEXT_PUBLIC_API_BASE_URL=ht
 - backend: ruff lint plus unit/HTTP/WebSocket tests against SQLite, then a
   separate PostgreSQL 16 service job that runs the Phase 7 database/migration
   tests with `TEST_DATABASE_URL`.
-
-Frontend checks are intentionally not part of this workflow yet.
+- frontend: Node 22, `npm ci`, ESLint, TypeScript typecheck and production
+  build in demo mode. Playwright e2e remains available locally via
+  `npm run test:e2e`.
 
 See the READMEs in `frontend/` and `backend/` for more details.
