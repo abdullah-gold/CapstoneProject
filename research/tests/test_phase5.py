@@ -13,11 +13,12 @@ from cryptoverse.cli import main as cli_main
 from cryptoverse.config import DLConfig
 from cryptoverse.evaluation.backtest import backtest, select_threshold
 from cryptoverse.evaluation.dm_test import diebold_mariano, holm_correction
+from cryptoverse.evaluation.report import run_report
 from cryptoverse.models.dl import build_sequence_windows, fit_predict_neural
 from tests.helpers import load_default_config
 
 
-def test_backtest_charges_costs_on_position_changes() -> None:
+def test_backtest_costs() -> None:
     p_up = [0.9, 0.9, 0.1, 0.9]
     returns = [0.01, 0.02, 0.03, 0.01]
     fee = 0.001
@@ -47,7 +48,7 @@ def test_threshold_selection_prefers_highest_validation_net_return() -> None:
     assert threshold == 0.7
 
 
-def test_dm_symmetry_hln_and_holm() -> None:
+def test_dm_symmetry() -> None:
     rng = np.random.default_rng(3)
     e1 = rng.normal(0.0, 0.01, size=80)
     e2 = e1 * 0.8 + rng.normal(0.0, 0.002, size=80)
@@ -70,6 +71,71 @@ def test_dm_symmetry_hln_and_holm() -> None:
     assert adjusted == pytest.approx([0.03, 0.06, 0.06])
     with pytest.raises(ValueError):
         holm_correction([0.5, 1.2])
+
+
+def test_report_renders_disabled_filter_threshold_tuning(tmp_path: Path) -> None:
+    run_dir = tmp_path / "disabled-tuning"
+    run_dir.mkdir()
+    pd.DataFrame(
+        [
+            {
+                "model": "xgboost",
+                "setting": "A",
+                "coin": "BTC",
+                "seed": 1,
+                "segment": "overall",
+                "n": 1,
+                "mae": 0.1,
+                "rmse": 0.1,
+                "smape": 10.0,
+                "directional_accuracy": 0.5,
+            }
+        ]
+    ).to_parquet(run_dir / "metrics.parquet", index=False)
+    metadata = {
+        "run_id": "disabled-tuning",
+        "config_snapshot": {
+            "filtering": {
+                "tau_age_days": 7,
+                "tau_followers": 10,
+                "tau_karma": 10,
+                "duplicate_cosine_threshold": 0.85,
+            },
+            "sources": {"influencer": {"enabled": False}},
+        },
+        "tuning": {
+            "filter_thresholds": {
+                "evaluated": True,
+                "n_coin_folds": 1,
+                "folds": [
+                    {
+                        "coin": "BTC",
+                        "fold": 0,
+                        "tuned": False,
+                        "reason": "threshold tuning disabled for this call",
+                        "configured": {
+                            "tau_age_days": 7,
+                            "tau_followers": 10,
+                            "tau_karma": 10,
+                        },
+                        "theta": {
+                            "value": 0.85,
+                            "tuned": False,
+                            "reason": "no duplicate-pair annotation exists",
+                        },
+                    }
+                ],
+            },
+            "influencer": {"evaluated": False, "n_coin_folds": 0, "folds": []},
+        },
+    }
+    (run_dir / "run_metadata.json").write_text(json.dumps(metadata), encoding="utf-8")
+    report = run_report(run_dir).read_text(encoding="utf-8")
+    assert "tuning was disabled or produced no selection" in report
+    assert "threshold tuning disabled for this call" in report
+    assert "configured values `(7, 10, 10)` kept" in report
+    assert "Duplicate threshold theta: `0.85`" in report
+    assert "age=None" not in report
 
 
 def test_sequence_windows_use_only_past_context() -> None:

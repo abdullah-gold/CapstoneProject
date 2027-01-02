@@ -142,3 +142,39 @@ subreddit value with fallback to `crowd.default`, influencer by
 - Costs: fee `0.001` per trade, default slippage `0.0005`; sensitivity grid
   `[0, 0.0005, 0.001, 0.002]`.
 - Sharpe annualization for 24/7 hourly data uses `sqrt(8760)`.
+
+## Tuning provenance
+
+- **Hard-filter thresholds** (`tau_age_days`, `tau_followers`, `tau_karma`):
+  selected on the labelled rows available to the current fit (training fold
+  only in walk-forward) by maximizing the F1 score of `kappa == 0`
+  (hard-filtered post) as a prediction of `label == 1` (bot). Candidate grids
+  come from `filtering.tau_*_grid` and always include the configured starting
+  values. Ties prefer higher precision, then specificity, then recall, then
+  thresholds closer to the configured values, with deterministic grid order as
+  the final tie-break. The objective is the F1 of hard rejection against bot
+  labels, not a claim that filtered posts are all bots.
+- **Duplicate threshold** (`theta = filtering.duplicate_cosine_threshold`):
+  kept fixed at the configured value because bot labels do not identify which
+  post pairs are near-duplicates; provenance records `theta.tuned = false`
+  with that reason rather than inventing duplicate-pair labels.
+- **Influencer hyperparameters** (`h = influencer.response_horizon_hours`,
+  `tau = influencer.decay_tau_hours`): with the influencer stream enabled,
+  each training fold's chronological index is split at
+  `models.validation_fraction` into an earlier fit slice and a trailing
+  validation slice. Beta is estimated only from posts whose response windows
+  finish by the fit slice's final bar. `(h, tau)` are chosen from
+  `influencer.response_horizon_grid` (`1..6` by default) and
+  `influencer.decay_tau_grid` to maximize Pearson correlation between
+  `I_influencer` and validation-slice `target_return`; ties prefer values
+  closest to the configured starting values. Candidate horizons with no
+  eligible beta are skipped instead of scoring with an empty signal. Fewer
+  than four training bars, insufficient validation targets, or no eligible
+  beta fall back to configured values and record the reason.
+- **Recording:** every fold stores its payload in
+  `bot_stats.threshold_tuning` and `influencer_tuning`; run metadata aggregates
+  them under `tuning.filter_thresholds` and `tuning.influencer`, and the report
+  renders a "Tuning provenance" section with final selected values and
+  fallback/disabled notices. `tune-thresholds` writes the standalone hard-filter
+  selection to `data/results/filter_tuning.json` for the team to record in
+  config; test targets are never passed to either tuner.

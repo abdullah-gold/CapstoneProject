@@ -397,11 +397,17 @@ def run_report(run_dir: Path) -> Path:
         filtering_config.get("tau_karma"),
     )
     lines.extend(["", "## Tuning provenance", ""])
-    if filter_tuning.get("evaluated"):
+    filter_folds = [
+        item for item in filter_tuning.get("folds", []) if isinstance(item, dict)
+    ]
+    tuned_filter_folds = [
+        item for item in filter_folds if isinstance(item.get("selected"), dict)
+    ]
+    if filter_tuning.get("evaluated") and tuned_filter_folds:
         selections: dict[tuple[Any, ...], int] = {}
         theta_value = filtering_config.get("duplicate_cosine_threshold")
         theta_reason = "kept fixed"
-        for item in filter_tuning.get("folds", []):
+        for item in tuned_filter_folds:
             selected = item.get("selected", {})
             key = (
                 selected.get("tau_age_days"),
@@ -422,17 +428,48 @@ def run_report(run_dir: Path) -> Path:
             "- Hard-filter thresholds (tuned on training-fold labels): "
             f"{selection_text}. Configured starting values: `{configured_taus}`."
         )
+        if len(tuned_filter_folds) != len(filter_folds):
+            skipped_folds = len(filter_folds) - len(tuned_filter_folds)
+            lines.append(
+                f"- Hard-filter threshold tuning had no selection for {skipped_folds} "
+                f"coin/fold(s); configured values were kept there."
+            )
         lines.append(
             f"- Duplicate threshold theta: `{theta_value}` ({theta_reason})."
         )
     else:
+        if filter_tuning.get("evaluated"):
+            reasons = sorted(
+                {
+                    str(item.get("reason"))
+                    for item in filter_folds
+                    if item.get("reason")
+                }
+            )
+            reason_text = f" ({'; '.join(reasons)})" if reasons else ""
+            lines.append(
+                "- Hard-filter thresholds: tuning was disabled or produced no selection"
+                f"{reason_text}; configured values `{configured_taus}` kept."
+            )
+        else:
+            lines.append(
+                "- Hard-filter thresholds: no labelled settings B/C folds were evaluated; "
+                f"configured values `{configured_taus}` kept."
+            )
+        theta_value = filtering_config.get("duplicate_cosine_threshold")
         lines.append(
-            "- Hard-filter thresholds: no labelled settings B/C folds were evaluated; "
-            f"configured values `{configured_taus}` kept."
+            f"- Duplicate threshold theta: `{theta_value}` (kept fixed; "
+            "no duplicate-pair annotation exists)."
         )
-    if influencer_tuning.get("evaluated"):
+    influencer_folds = [
+        item for item in influencer_tuning.get("folds", []) if isinstance(item, dict)
+    ]
+    selected_influencer_folds = [
+        item for item in influencer_folds if isinstance(item.get("selected"), dict)
+    ]
+    if influencer_tuning.get("evaluated") and selected_influencer_folds:
         influencer_selections: dict[tuple[Any, Any], int] = {}
-        for item in influencer_tuning.get("folds", []):
+        for item in selected_influencer_folds:
             selected = item.get("selected", {})
             key = (
                 selected.get("response_horizon_hours"),
@@ -447,6 +484,22 @@ def run_report(run_dir: Path) -> Path:
             "- Influencer h/tau (tuned on validation slice inside each training fold): "
             f"{influencer_text}."
         )
+        fallback_folds = [
+            item for item in selected_influencer_folds if item.get("tuned") is False
+        ]
+        if fallback_folds:
+            reasons = sorted(
+                {
+                    str(item.get("reason"))
+                    for item in fallback_folds
+                    if item.get("reason")
+                }
+            )
+            reason_text = f": {'; '.join(reasons)}" if reasons else ""
+            lines.append(
+                f"- Influencer h/tau fell back to configured values for "
+                f"{len(fallback_folds)} coin/fold(s){reason_text}."
+            )
     elif influencer_enabled:
         lines.append(
             "- Influencer h/tau: stream enabled but no fold validation tuning payload was recorded."

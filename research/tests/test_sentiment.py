@@ -152,6 +152,23 @@ def test_finbert_batches_caches_by_post_id_and_handles_errors(tmp_path: Path) ->
         bad_scorer.score_texts(["some text"], post_ids=["bad-1"])
 
 
+def test_weight_zero_when_filtered() -> None:
+    posts = pd.DataFrame(
+        {
+            "post_id": ["kept", "filtered"],
+            "kappa": [1, 0],
+            "trust": [1.0, 1.0],
+            "bot_prob": [0.0, 0.0],
+            "novelty": [1.0, 1.0],
+            "c": [1.0, 1.0],
+            "engagement_factor": [1.0, 1.0],
+        }
+    )
+    weights = credibility_weight(posts)
+    assert weights.iloc[0] > 0.0
+    assert weights.iloc[1] == 0.0
+
+
 def test_engagement_factor_and_weight_formula_zero_when_filtered() -> None:
     posts = pd.DataFrame(
         {

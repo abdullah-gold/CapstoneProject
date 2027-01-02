@@ -565,6 +565,74 @@ def test_influencer_tuning_uses_validation_slice_only(monkeypatch) -> None:
     assert "too small" in fallback["reason"]
 
 
+def test_influencer_tuning_skips_empty_beta_candidates(monkeypatch) -> None:
+    import cryptoverse.sentiment.influencer_signal as module
+
+    train_index = pd.date_range(T0, periods=12, freq="1h", tz="UTC")
+    targets = pd.Series(np.linspace(0.01, 0.05, 12), index=train_index)
+    posts = pd.DataFrame(
+        {
+            "timestamp_utc": [T0],
+            "author_id": ["alice"],
+            "coin": ["BTC"],
+            "source_type": ["influencer"],
+            "s": [1.0],
+        }
+    )
+    prices = pd.DataFrame(
+        {"timestamp_utc": train_index, "close": np.linspace(100.0, 105.0, 12)}
+    )
+
+    def fake_estimate_beta(posts_arg, prices_arg, train_end, h, lam):
+        # Only horizon 2 has an eligible finished window in this fixture.
+        return {"alice": 1.0} if int(h) == 2 else {}
+
+    def fake_signal(posts_arg, beta, tau, index):
+        # Valid candidate has negative validation correlation; the invalid
+        # empty-beta horizon must not win with an all-zero score.
+        return pd.Series(np.linspace(1.0, -1.0, len(index)), index=index)
+
+    monkeypatch.setattr(module, "estimate_beta", fake_estimate_beta)
+    monkeypatch.setattr(module, "influencer_signal", fake_signal)
+    result = tune_influencer_hyperparameters(
+        posts,
+        prices,
+        train_index,
+        targets,
+        validation_fraction=0.25,
+        h_grid=[1, 2],
+        tau_grid=[1.0],
+        lam=1.0,
+        default_h=1,
+        default_tau=1.0,
+    )
+    assert result["tuned"] is True
+    assert result["selected"] == {"response_horizon_hours": 2, "decay_tau_hours": 1.0}
+    assert result["selected_score"] < 0.0
+    assert result["configured_score"] is None
+    assert result["validation"]["candidates_evaluated"] == 1
+
+    monkeypatch.setattr(module, "estimate_beta", lambda *args, **kwargs: {})
+    fallback = tune_influencer_hyperparameters(
+        posts,
+        prices,
+        train_index,
+        targets,
+        validation_fraction=0.25,
+        h_grid=[1, 2],
+        tau_grid=[1.0],
+        lam=1.0,
+        default_h=1,
+        default_tau=1.0,
+    )
+    assert fallback["tuned"] is False
+    assert fallback["selected"] == {
+        "response_horizon_hours": 1,
+        "decay_tau_hours": 1.0,
+    }
+    assert "no eligible influencer posts" in fallback["reason"]
+
+
 def test_regime_cutoffs_fit_on_train_only_and_labels_are_causal() -> None:
     returns = np.array([0.001 if index % 2 == 0 else -0.001 for index in range(60)])
     returns[30:] = np.where(np.arange(30) % 2 == 0, 0.05, -0.05)

@@ -20,12 +20,16 @@ from tests.helpers import T0, load_default_config
 
 
 class FakeRedditTransport:
-    def __init__(self, *, fail_about_times: int = 0) -> None:
+    def __init__(
+        self, *, fail_about_times: int = 0, fail_listing_times: int = 0
+    ) -> None:
         self.calls: list[tuple[str, str]] = []
         self.about_calls = 0
         self.listing_calls = 0
         self.fail_about_times = fail_about_times
+        self.fail_listing_times = fail_listing_times
         self._about_failures = 0
+        self._listing_failures = 0
 
     def __call__(
         self,
@@ -61,6 +65,9 @@ class FakeRedditTransport:
             return HttpResponse(200, json.dumps(payload).encode(), {})
         if "/r/CryptoCurrency/new" in url:
             self.listing_calls += 1
+            if self._listing_failures < self.fail_listing_times:
+                self._listing_failures += 1
+                return HttpResponse(429, b"rate limited", {})
             created = T0.timestamp()
             payload = {
                 "data": {
@@ -207,6 +214,52 @@ def test_reddit_oauth_profile_cache_bad_request_and_idempotent_ingest(tmp_path: 
     assert transport.listing_calls == 2
     assert len(stored_path.read_text(encoding="utf-8").splitlines()) == 1
     assert len(read_raw_posts(tmp_path / "data/raw", source_types=["crowd"])) == 1
+
+
+def test_rate_limit_backoff(tmp_path: Path) -> None:
+    config = load_default_config()
+    config.sources.reddit = _reddit_config(max_retries=2)
+    transport = FakeRedditTransport(fail_listing_times=2)
+    sleeps: list[float] = []
+    client = RedditClient(
+        config.sources.reddit,
+        "client-id",
+        "client-secret",
+        "cryptoverse-test/0.1",
+        transport=transport,
+        sleep=sleeps.append,
+        rand=lambda: 1.0,
+    )
+    start = T0 - timedelta(hours=1)
+    end = T0 + timedelta(hours=1)
+    first = ingest_reddit(
+        config,
+        start_utc=start,
+        end_utc=end,
+        base_dir=tmp_path,
+        client=client,
+        collected_at=T0 + timedelta(hours=2),
+        run_id="reddit-rate-limit-test",
+    )
+    assert len(first) == 1
+    assert first[0].error is None
+    assert (first[0].written, first[0].skipped) == (1, 0)
+    # Retries use increasing exponential backoff: base*1, then base*2.
+    retry_delays = [value for value in sleeps if value >= 0.5]
+    assert retry_delays == [1.0, 2.0]
+
+    second = ingest_reddit(
+        config,
+        start_utc=start,
+        end_utc=end,
+        base_dir=tmp_path,
+        client=client,
+        collected_at=T0 + timedelta(hours=3),
+        run_id="reddit-rate-limit-test-2",
+    )
+    assert (second[0].written, second[0].skipped) == (0, 1)
+    stored_path = tmp_path / "data/raw/crowd/2025-01-01.jsonl"
+    assert len(stored_path.read_text(encoding="utf-8").splitlines()) == 1
 
 
 def test_reddit_requires_credentials_from_environment(monkeypatch: pytest.MonkeyPatch) -> None:

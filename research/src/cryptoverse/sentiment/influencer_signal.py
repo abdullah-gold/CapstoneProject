@@ -245,12 +245,13 @@ def tune_influencer_hyperparameters(
     best: dict[str, Any] | None = None
     best_rank: tuple[float, float] | None = None
     configured_score: float | None = None
-    any_beta = False
     n_evaluated = 0
     for tau_h in h_candidates:
         beta = estimate_beta(posts, prices, fit_end, tau_h, lam)
-        if beta:
-            any_beta = True
+        if not beta:
+            # A candidate horizon with no eligible beta must not win by default
+            # with an all-zero signal score over valid negative correlations.
+            continue
         for tau in tau_candidates:
             signal = influencer_signal(posts, beta, tau, pd.DatetimeIndex(validation_targets.index))
             values = signal.to_numpy(dtype=float)
@@ -280,7 +281,7 @@ def tune_influencer_hyperparameters(
                     "decay_tau_hours": float(tau),
                     "score": float(score),
                 }
-    if not any_beta:
+    if best is None:
         return _fallback_tuning(
             default_h=default_h,
             default_tau=default_tau,
@@ -289,7 +290,6 @@ def tune_influencer_hyperparameters(
             reason="no eligible influencer posts for beta estimation in the fit slice",
             validation=validation_info,
         )
-    assert best is not None
     selected = {
         "response_horizon_hours": best["response_horizon_hours"],
         "decay_tau_hours": best["decay_tau_hours"],

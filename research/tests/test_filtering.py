@@ -28,7 +28,7 @@ from cryptoverse.filtering.tuning import tune_hard_filter_thresholds
 from tests.helpers import T0, load_default_config, make_raw_post
 
 
-def test_reddit_filter_uses_age_and_karma_without_follower_field() -> None:
+def test_reddit_filter_uses_age_and_karma() -> None:
     posts = raw_posts_frame(
         [
             make_raw_post(
@@ -117,7 +117,7 @@ def test_hard_filter_rejects_naive_timestamps() -> None:
         hard_filter(frame, tau_age=7, tau_f=10, tau_karma=10)
 
 
-def test_novelty_sums_to_one_per_cluster_and_groups_by_stream_and_coin() -> None:
+def test_novelty_sums_to_one_per_cluster() -> None:
     duplicate_text = "Bitcoin exchange reserves fall to a new multi-year low"
     posts = pd.DataFrame(
         {

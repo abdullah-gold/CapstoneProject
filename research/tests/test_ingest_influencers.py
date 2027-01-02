@@ -76,7 +76,7 @@ def _accounts(count: int) -> InfluencerListConfig:
     )
 
 
-def test_budget_guard_stops_x_ingestion_exactly_at_max_reads(
+def test_budget_guard_stops_x_ingestion(
     tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
     config = load_default_config()

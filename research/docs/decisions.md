@@ -181,8 +181,9 @@ Date: 2027-01-01 (Phase 0, updated for Phases 1-6)
   prefer values closest to configured starting values. Test targets and
   prices after the fit slice never enter beta estimation or selection. Fewer
   than four training bars or missing validation targets fall back to the
-  configured values and record the reason. Full-range preview feature builds
-  (no fold) always use configured values.
+  configured values and record the reason. A candidate horizon with no eligible
+  beta is skipped rather than winning with an empty all-zero signal. Full-range
+  preview feature builds (no fold) always use configured values.
 - **Run metadata and report.** Each fold records filter threshold provenance
   in `bot_stats.threshold_tuning` and influencer tuning in
   `influencer_tuning`; `run_metadata.json` adds `tuning.filter_thresholds`
