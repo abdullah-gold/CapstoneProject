@@ -1,6 +1,6 @@
 # Decisions and assumptions
 
-Date: 2027-01-01 (Phase 0, updated for Phases 1-6)
+Date: 2027-01-01 (Phase 0, updated for Phases 1-6 and initial integration testing on 2027-01-02)
 
 ## Scope decisions
 
@@ -9,6 +9,14 @@ Date: 2027-01-01 (Phase 0, updated for Phases 1-6)
   master prompt: research core first, app layer optional and last.
 - Python 3.11 is the target interpreter (`requires-python = ">=3.11,<3.12"`),
   created with `uv` because the system default is Python 3.14.
+- Initial integration testing configuration (approved 2027-01-02) uses six
+  Binance USDT pairs (`BTC`, `ETH`, `SOL`, `BNB`, `XRP`, `DOGE`) on `4h` bars
+  with a 12-month history window. This is an explicit deviation from the
+  master-prompt hourly BTC/ETH/SOL default; `1h` remains supported and tested.
+  Reddit OAuth code is kept but live collection is disabled by default, with a
+  clearly labelled deterministic mock mode (`reddit_mock`). X stays disabled
+  with zero budget, Telegram is a disabled placeholder, and four verified
+  public RSS feeds are enabled. Full record: `docs/integration_testing.md`.
 - Phase 0 completed docs, schemas, scaffold, config and Makefile. Phase 1 added
   Binance hourly OHLCV ingestion and market features. Phase 2 added optional
   news/Reddit/X ingestion, filtering and bot model, FinBERT scoring and
@@ -39,12 +47,16 @@ Date: 2027-01-01 (Phase 0, updated for Phases 1-6)
 
 - `pandas`/`numpy`/`duckdb`/`pyarrow` are core dependencies because Phase 1
   produces Parquet.
-- Bars are reindexed on a continuous hourly grid before lags and rolling
-  windows. This prevents a missing bar from shortening a lag or rolling window;
-  bars with missing OHLCV or incomplete indicator warm-up are dropped.
-- Return lags come from `features.return_lags_hours`; RSI uses Wilder smoothing
-  over 14 bars; MACD uses EMA spans 12, 26 and 9; volatility is the 24-bar
-  population standard deviation; volume change is relative to the prior bar.
+- Bars are reindexed on a continuous configured-frequency grid (`1h` or `4h`)
+  before lags and rolling windows. This prevents a missing bar from shortening
+  a lag or rolling window; bars with missing OHLCV or incomplete indicator
+  warm-up are dropped.
+- Return lags come from `features.return_lags_hours` (bar counts at the
+  configured frequency); RSI uses Wilder smoothing over 14 bars; MACD uses EMA
+  spans 12, 26 and 9; volatility is the population standard deviation over the
+  wall-clock 24-hour window (`24` bars at `1h`, `6` bars at `4h`); volume
+  change is relative to the prior bar. The shipped initial-testing frequency
+  is `4h`; metric/column names are preserved for schema compatibility.
 - `target_return = r(t + 1) = ln(close(t + 1) / close(t))` and
   `target_direction = 1` when `target_return > 0`, else `0`. A missing next bar
   (or the latest bar) yields a null target.
@@ -57,9 +69,11 @@ Date: 2027-01-01 (Phase 0, updated for Phases 1-6)
 ## Phase 2 ingestion and filtering decisions
 
 - **News (RSS/Atom):** parsed with the standard-library XML parser. Only feeds
-  explicitly listed and enabled in `config/source_trust.yaml` are read; the
-  shipped `feeds` list remains empty until the team approves sources and
-  verifies their terms. Entries without a timezone-aware publish timestamp are
+  explicitly listed and enabled in `config/source_trust.yaml` are read. The
+  initial-testing config enables four publicly accessible feeds verified to
+  return XML on 2027-01-02 (`cointelegraph`, `decrypt`, `bitcoinmagazine`,
+  `cryptoslate`); CoinDesk RSS returned HTTP 429 HTML and was excluded. Trust
+  tiers are initial placeholders subject to later ablation. Entries without a timezone-aware publish timestamp are
   skipped rather than assigned an invented time. HTML is stripped to plain
   text. Each article is emitted once per mentioned configured coin. The feed
   `name` is stored as `author_id` so feed-level trust lookup is exact; article
@@ -84,7 +98,12 @@ Date: 2027-01-01 (Phase 0, updated for Phases 1-6)
   append-only and idempotent by `post_id` per UTC publish day, so reruns are
   resumable without duplicates. The `new` listing has finite history; long
   historical backfills may require scheduling/approval rather than assuming
-  complete history is reachable.
+  complete history is reachable. In the initial-testing config Reddit is
+  disabled but `sources.reddit.mock: true`: `ingest_reddit` emits deterministic
+  synthetic fixtures (`platform="reddit_mock"`, `post_id` prefix
+  `mock-reddit:`, text marked `[SYNTHETIC MOCK REDDIT - NOT REAL DATA]`) before
+  any credential or network access. Mock output is idempotent and is never
+  real Reddit data.
 - **X influencer stream (optional, disabled):** only handles in
   `config/influencers.yaml` are read; no accounts are invented and the list is
   empty. Requests require `X_BEARER_TOKEN` only when enabled and budget is
@@ -98,6 +117,11 @@ Date: 2027-01-01 (Phase 0, updated for Phases 1-6)
   exceed the cap silently. Zero budget stops before requiring credentials or
   making a network request. Only English posts mentioning a configured coin
   are kept, with engagement snapshot time stored.
+- **Telegram placeholder:** `sources.telegram` is disabled with
+  `mode: public_channel` and no channels. `ingest_telegram` validates inputs
+  and returns `[]` without network calls; enabling it with channels raises a
+  clear placeholder error. This preserves config/CLI wiring for a later
+  approved public-channel design.
 - **Hard filter:** matches `kappa = 0` when account age at post time is below
   `tau_age_days` AND audience is below threshold: `followers < tau_followers`
   for X, `karma < tau_karma` for Reddit (Reddit has no follower count). RSS
@@ -177,7 +201,9 @@ Date: 2027-01-01 (Phase 0, updated for Phases 1-6)
   `models.validation_fraction`: beta is fit only on posts whose response
   window ended by the fit slice's final bar at candidate `h`, while the
   trailing validation slice's target returns select `(h, tau)` by highest
-  Pearson correlation between `I_influencer` and next-hour return. Ties
+  Pearson correlation between `I_influencer` and next-bar return. Horizons and
+  decay are wall-clock hours converted to the configured bar frequency; beta
+  uses the first configured bar at or after `t_e + h` hours. Ties
   prefer values closest to configured starting values. Test targets and
   prices after the fit slice never enter beta estimation or selection. Fewer
   than four training bars or missing validation targets fall back to the
@@ -195,15 +221,15 @@ Date: 2027-01-01 (Phase 0, updated for Phases 1-6)
 
 | # | Open input | Assumption used now | Owner must confirm |
 | --- | --- | --- | --- |
-| 1 | Study period / history | Most recent 12 months of hourly data, configurable | yes |
-| 2 | Sources and keys | Binance public OHLCV + RSS/free news + Reddit official API; X only if a paid key and budget are approved | yes |
+| 1 | Study period / history | Most recent 12 months of configured-frequency data, configurable | yes |
+| 2 | Sources and keys | Binance public OHLCV at 4h + four verified public RSS feeds; Reddit official OAuth disabled with labelled mock mode; Telegram disabled placeholder; X only if explicitly approved with key and budget | yes |
 | 3 | Influencer list | `config/influencers.yaml` has the inclusion rule; `accounts` is empty until the team populates 10 to 20 real handles (or 20 to 50 if scope changes) | yes |
 | 4 | Source trust values | Placeholder values from section 16 in `config/source_trust.yaml`; test by ablation | yes |
 | 5 | Bot labels | None collected yet; `data/labels/` is empty. Phase 2 adds `make export-labels` to create a sample for two-annotator hand-labelling; no labels are invented | yes |
 | 6 | Hardware | CPU-only baseline; neural models kept small; GPU optional | yes |
 | 7 | Deadline / team split | Phases followed in order, one owner per module | yes |
 | 8 | App layer | Not needed for the research core | yes |
-| 9 | Frequency | Hourly (4h is a config option) | yes |
+| 9 | Frequency | Shipped initial testing uses `4h`; master-prompt default `1h` remains supported and tested | yes |
 
 ## Schema extensions beyond section 5
 
@@ -227,12 +253,21 @@ Date: 2027-01-01 (Phase 0, updated for Phases 1-6)
 - Influencer budget guard values default to `0` reads until the team sets an
   actual budget. This is safer than inventing a spending limit.
 - `config/source_trust.yaml` lists the example subreddits named in the prompt
-  with placeholder trust 0.5. `feeds` is empty until the team verifies feed
-  terms and approves a list.
+  with placeholder trust 0.5 and the four verified public RSS feeds with
+  placeholder tier values subject to ablation.
+- `sources.reddit.enabled` defaults to `false` and `sources.reddit.mock` to
+  `true` in the shipped config: local testing gets labelled synthetic crowd
+  fixtures without network calls or credentials. Set `mock: false` only after
+  Reddit approval/terms and credentials exist.
+- `sources.telegram` defaults to disabled with `mode: public_channel` and an
+  empty channel list; no network calls are implemented.
 - `config/influencers.yaml` contains no invented handles.
-- Reddit/X compliance: Phase 1 collects only public Binance market data. Before
-  any Reddit or X collection, the team must read current developer terms, apply
-  for Reddit access where required, and record the terms date/version here.
+- Reddit/X/Telegram compliance: the active integrations collect only public
+  Binance market data and public RSS feeds. Before any real Reddit, X or
+  Telegram collection, the team must read current developer terms, apply for
+  required access, record the terms date/version here, and provide credentials
+  only through environment variables. Missing credentials produce
+  `awaiting_credentials`/`disabled` status entries and never crash the CLI/API.
 
 ## API keys needed later
 
@@ -240,8 +275,9 @@ Date: 2027-01-01 (Phase 0, updated for Phases 1-6)
 | --- | --- | --- |
 | Binance | none for public OHLCV; optional `BINANCE_API_KEY`, `BINANCE_API_SECRET` | not set |
 | Reddit | `REDDIT_CLIENT_ID`, `REDDIT_CLIENT_SECRET`, `REDDIT_USER_AGENT` after approval | not set |
-| X | `X_BEARER_TOKEN` | not set; stream disabled |
-| News feeds | depends on approved feed; optional `NEWS_API_KEY` | not set |
+| X | `X_BEARER_TOKEN` | not set; stream disabled with zero budget |
+| Telegram | `TELEGRAM_BOT_TOKEN` | not set; disabled placeholder |
+| News feeds | public RSS needs no key; optional `NEWS_API_KEY` for later APIs | not set |
 
 ## Phase 2 verification and blockers
 
@@ -251,22 +287,28 @@ Date: 2027-01-01 (Phase 0, updated for Phases 1-6)
   fallback, FinBERT batching/cache, trust resolution, label export, bot metrics
   and a clearly synthetic end-to-end run producing `filtered_posts.parquet`
   and `scored_posts.parquet`.
-- **No real Phase 2 data was collected or scored.** `source_trust.yaml` has no
-  approved feeds, Reddit credentials/approval are absent, X is disabled with
-  zero budget and empty `influencers.yaml`, `data/labels/bot_labels.csv` does
-  not exist, and the optional FinBERT runtime (`--extra dl`) is not installed.
-  The CLI prints/logs these blockers and stops or skips visibly. This is
-  intentional compliance with the no-collection-before-approval rule.
-- Reddit/X developer terms must be read and the date/version recorded here
-  before any real collection; Reddit approval should be kept in `docs/`.
+- **No real Reddit/X/Telegram data was collected or scored.** The initial
+  testing config enables four public RSS feeds (real ingestion smoke-tested on
+  2027-01-02; see `docs/integration_testing.md`) and uses clearly labelled
+  deterministic Reddit mock fixtures for local testing. Real Reddit
+  credentials/approval are absent, X is disabled with zero budget and empty
+  `influencers.yaml`, Telegram is a disabled placeholder, `data/labels/bot_labels.csv`
+  does not exist, and the optional FinBERT runtime (`--extra dl`) is not
+  installed for real scoring. Missing credentials/broken feeds are reported as
+  source statuses and do not crash the CLI/API. This is intentional compliance
+  with the no-collection-before-approval rule.
+- Reddit/X/Telegram developer terms must be read and the date/version recorded
+  here before any real collection; Reddit approval should be kept in `docs/`.
 
 ## Phase 3 feature and leakage decisions
 
-- **Bar timing and assignment.** Bar `t` covers `[t, t + 1h)`. A post is
-  assigned to the hour bucket containing its publish time (`floor` to hour).
-  Bar `t` may include posts published during that hour because the prediction
-  time is the end of the bar (`t + 1h`); any post with timestamp `>= t + 1h` is
-  excluded. Features are never computed from future buckets.
+- **Bar timing and assignment.** Bar `t` covers `[t, t + freq)` (`freq` is
+  `1h` or `4h`). A post is assigned to the bar bucket containing its publish
+  time (`floor` to configured frequency). Bar `t` may include posts published
+  during that bar because the prediction time is the end of the bar
+  (`t + freq`); any post with timestamp `>= t + freq` is excluded. Features are
+  never computed from future buckets. At the master-prompt `1h` default this
+  is identical to the original hourly wording.
 - **Stream formulas.** `S = sum(w*s) / (sum(w) + k)` with `w` recomputed from
   its components (`kappa * trust * (1 - bot_prob) * novelty * c` times the
   causal engagement factor) whenever those components are present. When only a
@@ -276,29 +318,32 @@ Date: 2027-01-01 (Phase 0, updated for Phases 1-6)
   deviation of `s` within the hour. `A = ln(1 + number of distinct cluster_id
   values)` (duplicates collapse to one cluster). `S_plain` is the unweighted,
   unfiltered mean of `s` including hard-filtered/bot-like posts and uses no
-  shrinkage. `dS = S(t) - S(t - 1h)` is computed on a continuous hourly grid
-  even when the requested index skips a bar.
+  shrinkage. `dS = S(t) - S(t - freq)` is computed on a continuous
+  configured-frequency grid even when the requested index skips a bar.
 - **Engagement timing.** The engagement factor is `ln(1 + likes + reposts +
-  replies)` only when `engagement_collected_at_utc <= t + 1h` (prediction
+  replies)` only when `engagement_collected_at_utc <= t + freq` (prediction
   time). A missing snapshot or a snapshot taken after prediction time falls
   back to factor `1` and does not retroactively change earlier bars. This is
   the documented limitation required by section 15; the synthetic demo uses
   snapshots collected within the bar.
-- **Influencer beta.** Posts are bucketed by the start of their publish hour
+- **Influencer beta.** Posts are bucketed by the start of their publish bar
   `t_e`; the response is `sign(s_e) * ln(close(t_e + h) / close(t_e))` on the
-  hourly close series. Only posts whose response bar satisfies `t_e + h <=
-  train_end` and whose two price points exist contribute. Shrinkage is
+  configured-frequency close series, where the response bar is the first
+  configured bar at or after `t_e + h` wall-clock hours. Only posts whose
+  response bar satisfies `response_bar <= train_end` and whose two price
+  points exist contribute. Shrinkage is
   `mean * n_j / (n_j + lambda)`. `estimate_beta` is fitted per fold with the
   training fold end; the full-range CLI preview must not be used for
   evaluation.
 - **Influencer signal.** `I(t) = sum_{buckets <= t} sum_{posts in bucket}
-  s_e * beta_j * exp(-(t - bucket)/tau)`, where the bucket is the post's hour
-  start. Posts in the current bar have decay age 0 relative to the bar start
-  (consistent with the bar feature contract). When
-  `sources.influencer.enabled` is false, `I_influencer` is null and setting C
-  drops the column; all settings still build.
-- **Regime cut-offs.** Rolling 24-hour log-return population std and mean
-  return are computed causally. `fit_regime` takes the `q` quantile only from
+  s_e * beta_j * exp(-(t - bucket)/tau)`, where the bucket is the post's bar
+  start and `tau` is in wall-clock hours. Posts in the current bar have decay
+  age 0 relative to the bar start (consistent with the bar feature contract).
+  When `sources.influencer.enabled` is false, `I_influencer` is null and
+  setting C drops the column; all settings still build.
+- **Regime cut-offs.** Rolling wall-clock 24-hour log-return population std
+  (`24` bars at `1h`, `6` bars at `4h`) and mean return are computed causally.
+  `fit_regime` takes the `q` quantile only from
   rows with timestamp `<= train_end`. A bar is `high-vol` if its rolling
   volatility is strictly greater than the training cut-off, otherwise `bull`
   if the rolling mean return is positive, else `bear`. Bars without enough
@@ -339,7 +384,7 @@ Date: 2027-01-01 (Phase 0, updated for Phases 1-6)
 ## Phase 4 model and evaluation decisions
 
 - **Models and baselines.** Phase 4 implements `naive`, `arima`, `xgboost` and
-  `svr`. Naive predicts next-hour return `0` and uses the previous completed
+  `svr`. Naive predicts next-bar return `0` and uses the previous completed
   bar direction (`sign(return_lag_1)`) as `p_up` in `{0, 1}`. ARIMA and naive
   are setting-independent, so they are reported once under setting A and the
   skipped setting labels are recorded in metadata. XGBoost and SVR run under
@@ -421,11 +466,11 @@ Date: 2027-01-01 (Phase 0, updated for Phases 1-6)
 ## Phase 5 model, evaluation and report decisions
 
 - **New models.** `lstm`, `gru` and `transformer` are small PyTorch multi-task
-  models (Huber loss on standardized next-hour return plus BCE on direction).
+  models (Huber loss on standardized next-bar return plus BCE on direction).
   LSTM/GRU use a 24-bar sequence window, configurable 1-2 layers, hidden size
   64, dropout, Adam and early stopping. The Transformer is a 2-layer, 4-head,
   d_model-64 encoder with sinusoidal positional encodings and mean pooling.
-  Sequence windows are built from the fold's continuous hourly context ending
+  Sequence windows are built from the fold's continuous configured-frequency context ending
   at each target bar; only rows at or before that bar enter the window.
   Feature standardization and return-target standardization are fit on the
   fit slice of the training fold only; the chronological validation slice
@@ -454,10 +499,11 @@ Date: 2027-01-01 (Phase 0, updated for Phases 1-6)
   Threshold is selected from `backtest.threshold_grid` by highest validation
   net return using validation predictions/targets from the training fold; it
   never uses test targets. Report includes net return, Sharpe
-  (`mean/std * sqrt(8760)` using hourly net returns, sample std), maximum
+  (`mean/std * sqrt(bars_per_year(freq))`, i.e. `sqrt(8760)` at `1h` and
+  `sqrt(2190)` at `4h`, using per-bar net returns and sample std), maximum
   drawdown, win rate (share of active bars with positive net return), trade
   count (number of position changes/executions, including entries and exits),
-  and buy-and-hold (`sum` of hourly log returns). Fold-level backtests start
+  and buy-and-hold (`sum` of per-bar log returns). Fold-level backtests start
   flat and are combined chronologically.
 - **Diebold-Mariano.** Two-sided DM tests use squared-error and absolute-error
   losses, the Harvey-Leybourne-Newbold small-sample correction for forecast
@@ -619,7 +665,9 @@ Date: 2027-01-01 (Phase 0, updated for Phases 1-6)
   request and never mutates files. There is no database or background worker.
   `make api` runs uvicorn with `CRYPTOVERSE_CONFIG=$(CONFIG)`; tests create an
   app factory against temporary configs/directories.
-- **Endpoints and storage mapping.** `GET /health` reports liveness/version;
+- **Endpoints and storage mapping.** `GET /health` reports liveness/version and
+  an additive `sources` status map (`binance`, `news`, `reddit`, `influencer`,
+  `telegram`) without network calls;
   `GET /coins` lists configured coins and presence flags; `GET /prices` reads
   `market_features.parquet` OHLCV rows; `GET /sentiment` reads stream columns
   (`S`, `dS`, `D`, `A`, `S_plain`, `missing`, or `I_influencer`) from
@@ -744,6 +792,35 @@ Date: 2027-01-01 (Phase 0, updated for Phases 1-6)
   delisted assets. Evaluation still runs only the configured `data.coins`;
   this field records the universe decision for survivorship-bias transparency.
   Tests cover config validation, metadata recording, and report rendering.
+
+## Initial integration testing (2027-01-02)
+
+- **Configuration and frequency.** Shipped `config/config.yaml` uses six coins
+  (`BTC`, `ETH`, `SOL`, `BNB`, `XRP`, `DOGE`) on `4h` bars with a 12-month
+  history window. Shared helpers in `src/cryptoverse/utils/frequency.py`
+  convert wall-clock durations (`vol_window_hours`, response/decay horizons) to
+  bars and annualize Sharpe by `sqrt(365 * 24 / freq_hours)`. Artifact and
+  schema names remain unchanged, and `1h` behavior is preserved and tested.
+- **Source statuses.** `src/cryptoverse/ingest/status.py` reports
+  `working`/`disabled`/`awaiting_credentials`/`mock`/`error` per source. CLI
+  `ingest`, research `GET /health` and backend `GET /health` expose per-source
+  statuses; missing credentials or broken config produce status/error output
+  without crashing. Current shipped states: Binance `working`, news `working`,
+  Reddit `mock`, X `disabled` (zero budget), Telegram `disabled` placeholder.
+- **News integration.** Four public RSS feeds are enabled and feed names are
+  stored as `author_id` for attribution/trust. Offline tests cover XML parsing,
+  coin extraction/attribution, append-only deduplication, TF-IDF near-duplicate
+  clustering/novelty, trust resolution, sentiment scoring through the existing
+  pipeline and per-feed failure status. A live public smoke check on 2027-01-02
+  fetched real recent items from all four feeds without error.
+- **Reddit/X/Telegram compliance.** Reddit mock mode is deterministic,
+  explicitly labelled and network-free; the official OAuth path remains
+  unchanged. X remains disabled with zero budget and no handles; no paid
+  requests are made. Telegram is a disabled no-network placeholder.
+- **Verification record.** `docs/integration_testing.md` holds the full
+  first-to-last record, commands, test results, live public Binance/RSS smoke
+  counts and remaining blockers. Those live smoke items are real public data
+  used only to verify plumbing, not research findings.
 
 ## Things not claimed
 

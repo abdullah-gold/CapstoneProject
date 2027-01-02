@@ -9,6 +9,8 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from ..utils.frequency import bars_per_year
+
 TRADING_HOURS_PER_YEAR = 8760.0
 
 
@@ -66,8 +68,8 @@ def simulate_positions(
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Return (positions, net_returns, position_changes) for a scalar threshold.
 
-    Row ``i`` forecasts the return over the next hour (stored as that row's
-    target return). A long position is opened at the close of bar ``i`` when
+    Row ``i`` forecasts the return over the next configured bar (stored as that
+    row's target return). A long position is opened at the close of bar ``i`` when
     ``p_up[i] > threshold`` and earns that row's next-bar return. A position
     change (including the first entry) pays ``fee + slippage`` per unit change.
     """
@@ -83,13 +85,13 @@ def simulate_positions(
     return positions, net, changes
 
 
-def _sharpe(net: np.ndarray) -> float:
+def _sharpe(net: np.ndarray, *, freq: str = "1h") -> float:
     if len(net) < 2:
         return 0.0
     std = float(np.std(net, ddof=1))
     if std == 0.0 or not np.isfinite(std):
         return 0.0
-    return float(np.mean(net) / std * np.sqrt(TRADING_HOURS_PER_YEAR))
+    return float(np.mean(net) / std * np.sqrt(bars_per_year(freq)))
 
 
 def _max_drawdown(net: np.ndarray) -> float:
@@ -105,8 +107,14 @@ def backtest(
     fee: float,
     slippage: float,
     threshold: float,
+    *,
+    freq: str = "1h",
 ) -> BacktestResult:
-    """Long-or-flat backtest with costs charged on every position change."""
+    """Long-or-flat backtest with costs charged on every position change.
+
+    Sharpe annualization uses 24/7 bars at the configured ``freq``: ``sqrt(8760)``
+    for 1h bars and ``sqrt(2190)`` for 4h bars.
+    """
     positions, net, changes = simulate_positions(p_up, returns, fee, slippage, threshold)
     realized = _series(returns, "returns")
     gross = positions * realized
@@ -121,7 +129,7 @@ def backtest(
         slippage=float(slippage),
         gross_return=float(gross.sum()),
         net_return=float(net.sum()),
-        sharpe=_sharpe(net),
+        sharpe=_sharpe(net, freq=freq),
         max_drawdown=_max_drawdown(net),
         win_rate=win_rate,
         trade_count=int(changes.sum()),
@@ -160,6 +168,7 @@ def combine_backtests(
     *,
     fee: float,
     slippage: float,
+    freq: str = "1h",
 ) -> BacktestResult:
     """Aggregate fold-level backtests into one strategy summary.
 
@@ -181,7 +190,7 @@ def combine_backtests(
         slippage=float(slippage),
         gross_return=float(sum(result.gross_return for result in results)),
         net_return=float(sum(result.net_return for result in results)),
-        sharpe=_sharpe(net),
+        sharpe=_sharpe(net, freq=freq),
         max_drawdown=_max_drawdown(net),
         win_rate=float(total_wins / total_active) if total_active else float("nan"),
         trade_count=int(sum(result.trade_count for result in results)),

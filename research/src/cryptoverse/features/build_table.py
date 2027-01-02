@@ -1,4 +1,8 @@
-"""Build the hourly feature table from market data, scored posts and fold inputs."""
+"""Build the bar-frequency feature table from market, posts and fold inputs.
+
+The artifact filename and column names remain ``hourly_features.parquet`` and
+``HourlyFeature`` for contract compatibility even when configured bars are 4h.
+"""
 
 from __future__ import annotations
 
@@ -122,7 +126,7 @@ def build_feature_table(
     beta: Mapping[str, float] | None = None,
     keep_context_rows: bool = False,
 ) -> pd.DataFrame:
-    """Assemble and validate the hourly features for one coin.
+    """Assemble and validate the configured-frequency features for one coin.
 
     ``scored_posts`` is the merged raw+filtered+scored frame. Regime cut-offs
     and influencer beta are fitted only from data up to ``fold.train_end``
@@ -177,14 +181,16 @@ def build_feature_table(
             price_frame = _coin_frame(price_frame, coin, "prices")
         price_frame["timestamp_utc"] = _parse_utc(price_frame["timestamp_utc"], "timestamp_utc")
 
+    freq = config.data.frequency
     train_end = fold.train_end if fold is not None else market_timestamps[-1]
     cutoffs = regime_cutoffs or fit_regime(
         price_frame,
         train_end,
         config.regime.high_vol_percentile,
         vol_window_hours=config.regime.vol_window_hours,
+        freq=freq,
     )
-    regimes_all = label_regime(price_frame, cutoffs)
+    regimes_all = label_regime(price_frame, cutoffs, freq=freq)
     regimes = regimes_all.reindex(market_timestamps).to_numpy()
     if pd.isna(regimes).any():
         raise ValueError(
@@ -201,6 +207,7 @@ def build_feature_table(
             config.sentiment.shrinkage_k,
             index=market_timestamps,
             coins=[coin],
+            freq=freq,
         )
         stream_columns.update(_align_stream(stream_frame, market_timestamps, stream))
 
@@ -239,6 +246,7 @@ def build_feature_table(
                 lam=config.influencer.beta_shrinkage_lambda,
                 default_h=default_h,
                 default_tau=default_tau,
+                freq=freq,
             )
             selected_h = int(influencer_tuning["selected"]["response_horizon_hours"])
             selected_tau = float(influencer_tuning["selected"]["decay_tau_hours"])
@@ -268,12 +276,14 @@ def build_feature_table(
                 train_end,
                 selected_h,
                 config.influencer.beta_shrinkage_lambda,
+                freq=freq,
             )
         signal = influencer_signal(
             influencer_posts,
             beta,
             selected_tau,
             market_timestamps,
+            freq=freq,
         )
         influencer_rows = [float(value) for value in signal.to_numpy()]
     else:
@@ -317,13 +327,14 @@ def build_feature_table(
         table = table[table["timestamp_utc"].isin(allowed)].reset_index(drop=True)
     table.attrs["setting"] = setting
     table.attrs["coin"] = coin
+    table.attrs["frequency"] = freq
     table.attrs["include_influencer"] = bool(config.sources.influencer.enabled)
     table.attrs["influencer_tuning"] = influencer_tuning
     return table
 
 
 def write_hourly_features(features: pd.DataFrame, path: Path) -> None:
-    """Write the hourly feature table as Parquet."""
+    """Write the feature table as Parquet (filename kept for contract stability)."""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     features.to_parquet(path, index=False)

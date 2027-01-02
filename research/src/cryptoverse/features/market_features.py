@@ -1,10 +1,15 @@
-"""Market features from hourly OHLCV bars.
+"""Market features from configured-frequency OHLCV bars (1h or 4h).
 
-Timing contract: for bar t (covering [t, t+1h)), every feature uses only bars
-up to and including bar t (all information available at the close of bar t).
-The target is the next bar's log return r(t+1) = ln(close(t+1) / close(t)).
+Timing contract: for bar t (covering [t, t + freq)), every feature uses only
+bars up to and including bar t (all information available at the close of bar
+t). The target is the next bar's log return r(t+1) = ln(close(t+1) / close(t)).
 Rows with incomplete features (warm-up or gaps) are dropped; the latest row can
 have a null target because no next bar exists yet.
+
+Frequency semantics: ``return_lag_k`` and the named indicators (``rsi_14``,
+``macd``/``macd_signal``/``macd_hist``) are bar-based; column names stay stable
+for schema compatibility when bars are 4h. ``volatility_24h`` is a wall-clock
+24-hour trailing population standard deviation (24 bars at 1h, 6 bars at 4h).
 """
 
 from __future__ import annotations
@@ -16,6 +21,7 @@ import numpy as np
 import pandas as pd
 
 from ..ingest.storage import read_raw_kline_records
+from ..utils.frequency import bar_delta, bars_for_hours
 
 REQUIRED_BAR_COLUMNS = ("timestamp_utc", "open", "high", "low", "close", "volume")
 RETURN_LAGS = (1, 2, 3, 6, 12, 24)
@@ -107,7 +113,9 @@ def compute_market_features(
     return_lags: Sequence[int] = RETURN_LAGS,
     drop_incomplete: bool = True,
 ) -> pd.DataFrame:
-    """Compute setting-A market features and next-bar targets from hourly bars."""
+    """Compute setting-A market features and next-bar targets from OHLCV bars."""
+    delta = bar_delta(freq)
+    del delta  # validates the configured frequency before building the grid
     frame = _validate_bars(bars)
     lags = _normalize_return_lags(return_lags)
     feature_columns = market_feature_columns(lags)
@@ -116,7 +124,8 @@ def compute_market_features(
         frame["coin"] = coin
     coin_column = ["coin"] if "coin" in frame.columns else []
 
-    # Put data on a continuous hourly grid so gaps do not silently shorten lags or targets.
+    # Put data on a continuous configured-frequency grid so gaps do not silently
+    # shorten lags or targets.
     grid = pd.date_range(frame["timestamp_utc"].min(), frame["timestamp_utc"].max(), freq=freq)
     frame = frame.set_index("timestamp_utc").reindex(grid)
     frame.index.name = "timestamp_utc"
@@ -127,7 +136,9 @@ def compute_market_features(
     for lag in lags:
         frame[f"return_lag_{lag}"] = log_return.shift(lag - 1)
 
-    frame["volatility_24h"] = log_return.rolling(window=24, min_periods=24).std(ddof=0)
+    vol_window = bars_for_hours(24, freq)
+    frame["volatility_24h"] = log_return.rolling(window=vol_window, min_periods=vol_window).std(ddof=0)
+    # RSI/EMA/MACD periods below are bar counts (14 bars, 12/26 bars, 9 bars).
     frame["rsi_14"] = _rsi_wilder(close, period=14)
 
     ema_fast = close.ewm(span=12, adjust=False, min_periods=12).mean()

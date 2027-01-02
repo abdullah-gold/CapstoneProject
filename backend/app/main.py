@@ -15,6 +15,47 @@ from .routes import router
 PUBLIC_CACHE = ("/v1/markets/", "/v1/news/", "/v1/trading/orderbook/")
 
 
+def source_statuses(settings: Settings) -> dict[str, dict[str, str]]:
+    """Report configured external source status without making network calls.
+
+    Status values follow the research pipeline vocabulary: working, disabled,
+    awaiting_credentials, mock or error. Missing credentials never crash the
+    backend; disabled integrations report why they are inactive.
+    """
+    if settings.data_source == "live":
+        binance = {
+            "status": "working",
+            "detail": "public Binance REST market data enabled; no API key required",
+        }
+    else:
+        binance = {
+            "status": "disabled",
+            "detail": "demo data source active; live Binance market data disabled",
+        }
+    return {
+        "binance": binance,
+        "news": {
+            "status": "disabled",
+            "detail": "RSS news ingestion runs in the research pipeline; not enabled in this backend",
+        },
+        "reddit": {
+            "status": "disabled",
+            "detail": "official Reddit collection disabled pending approved access and credentials",
+        },
+        "influencer": {
+            "status": "disabled",
+            "detail": (
+                "X integration disabled pending explicit approval, X_BEARER_TOKEN and a "
+                "non-zero read budget; no paid requests are made"
+            ),
+        },
+        "telegram": {
+            "status": "disabled",
+            "detail": "Telegram public-channel placeholder disabled; no network calls",
+        },
+    }
+
+
 def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or Settings.from_env()
     settings.validate()
@@ -88,6 +129,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "env": settings.env,
             "database": info.dialect,
             "timescale": info.timescale,
+            "sources": source_statuses(settings),
         }
 
     app.include_router(router)

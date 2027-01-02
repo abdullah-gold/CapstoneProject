@@ -11,6 +11,9 @@ DEFAULT_COIN_ALIASES: dict[str, tuple[str, ...]] = {
     "BTC": ("BTC", "Bitcoin"),
     "ETH": ("ETH", "Ethereum", "Ether"),
     "SOL": ("SOL", "Solana"),
+    "BNB": ("BNB", "Binance Coin", "Binance Smart Chain"),
+    "XRP": ("XRP", "Ripple"),
+    "DOGE": ("DOGE", "Dogecoin"),
 }
 
 

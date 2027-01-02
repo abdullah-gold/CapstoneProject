@@ -7,8 +7,30 @@ news_tiers:
   tier_1: 1.0
   tier_2: 0.7
 
-# News feeds and free APIs. Populate after the team approves the list and checks each source's terms.
-feeds: []
+# Publicly accessible RSS news feeds verified to return XML (live check
+# 2027-01-02). Tiers below are initial placeholders for ablation, not findings;
+# each feed name doubles as the stored author_id for attribution/trust lookup.
+feeds:
+  - name: cointelegraph
+    url: https://cointelegraph.com/rss
+    tier: tier_1
+    enabled: true
+    language: en
+  - name: decrypt
+    url: https://decrypt.co/feed
+    tier: tier_1
+    enabled: true
+    language: en
+  - name: bitcoinmagazine
+    url: https://bitcoinmagazine.com/feed/
+    tier: tier_2
+    enabled: true
+    language: en
+  - name: cryptoslate
+    url: https://cryptoslate.com/feed/
+    tier: tier_2
+    enabled: true
+    language: en
 
 crowd:
   # Reddit is the primary crowd stream. Subreddit trust is ablated later.

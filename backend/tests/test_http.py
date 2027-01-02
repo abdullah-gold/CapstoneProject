@@ -41,6 +41,19 @@ class HttpTests(unittest.TestCase):
         self.assertEqual(self.client.get("/v1/trading/orderbook/BTC").status_code, 200)
         self.assertEqual(self.client.get("/health").json()["status"], "ok")
 
+    def test_health_reports_per_source_status_without_network_calls(self):
+        health = self.client.get("/health").json()
+        sources = health["sources"]
+        self.assertEqual(set(sources), {"binance", "news", "reddit", "influencer", "telegram"})
+        for name, entry in sources.items():
+            self.assertEqual(set(entry), {"status", "detail"}, name)
+            self.assertEqual(entry["status"], "disabled", name)
+            self.assertTrue(entry["detail"], name)
+        self.assertIn("demo", sources["binance"]["detail"])
+        self.assertIn("disabled", sources["reddit"]["detail"])
+        self.assertIn("no paid requests", sources["influencer"]["detail"])
+        self.assertIn("no network calls", sources["telegram"]["detail"])
+
     def test_oversized_request_bodies_are_rejected(self):
         r = self.client.post(
             "/v1/auth/register",

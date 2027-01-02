@@ -1,10 +1,10 @@
-"""Hourly news/crowd stream features from scored posts.
+"""News/crowd stream features on the configured bar frequency (1h or 4h).
 
-Timing contract: bar ``t`` covers ``[t, t + 1h)`` and may use only posts with
-timestamp strictly before ``t + 1h``. A post is assigned to the bar containing
-its publish time (floor to hour). Engagement snapshots collected after the
-prediction time (the close of bar ``t``) are not used; those items fall back to
-engagement factor 1.
+Timing contract: bar ``t`` covers ``[t, t + freq)`` and may use only posts with
+timestamp strictly before ``t + freq``. A post is assigned to the bar containing
+its publish time (floored to the configured frequency). Engagement snapshots
+collected after the prediction time (the close of bar ``t``) are not used;
+those items fall back to engagement factor 1.
 """
 
 from __future__ import annotations
@@ -15,7 +15,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
-from ..utils.time import floor_to_hour
+from ..utils.frequency import bar_delta, floor_to_frequency
 
 STREAM_FEATURE_COLUMNS = ["timestamp_utc", "coin", "S", "dS", "D", "A", "S_plain", "missing"]
 
@@ -69,11 +69,15 @@ def _snapshot_times(frame: pd.DataFrame) -> pd.Series:
     return _parse_utc(values, _ENGAGEMENT_SNAPSHOT_COLUMN)
 
 
-def engagement_snapshot_diagnostics(posts: pd.DataFrame) -> dict[str, Any]:
+def engagement_snapshot_diagnostics(
+    posts: pd.DataFrame,
+    *,
+    freq: str = "1h",
+) -> dict[str, Any]:
     """Summarize posts whose engagement snapshot falls back to factor 1.
 
-    Bar ``t`` covers ``[t, t + 1h)``. A post's snapshot is usable only when its
-    collection time is at or before the close of the bar containing the post.
+    Bar ``t`` covers ``[t, t + freq)``. A post's snapshot is usable only when
+    its collection time is at or before the close of the bar containing the post.
     Missing snapshots (for example RSS news, or social posts without a stored
     snapshot) and snapshots collected after prediction time both fall back to
     engagement factor 1. This summary is recorded in run metadata so the
@@ -97,7 +101,7 @@ def engagement_snapshot_diagnostics(posts: pd.DataFrame) -> dict[str, Any]:
     if "timestamp_utc" not in posts.columns:
         raise ValueError("posts are missing column: timestamp_utc")
     timestamps = _parse_utc(posts["timestamp_utc"], "timestamp_utc")
-    bar_close = timestamps.dt.floor("h") + pd.Timedelta(hours=1)
+    bar_close = timestamps.dt.floor(freq) + bar_delta(freq)
     snapshots = _snapshot_times(posts)
     has_snapshot = snapshots.notna()
     usable = has_snapshot & (snapshots <= bar_close)
@@ -174,6 +178,7 @@ def _grid_for_coin(
     coin: str,
     index: pd.DatetimeIndex | Mapping[str, Sequence[object]] | None,
     timestamps: pd.Series,
+    freq: str,
 ) -> pd.DatetimeIndex:
     if isinstance(index, Mapping):
         if coin in index:
@@ -181,15 +186,15 @@ def _grid_for_coin(
         elif timestamps.empty:
             return pd.DatetimeIndex([], tz="UTC")
         else:
-            grid = pd.date_range(timestamps.min(), timestamps.max(), freq="1h")
+            grid = pd.date_range(timestamps.min(), timestamps.max(), freq=freq)
     elif index is not None:
         grid = pd.DatetimeIndex(pd.to_datetime(list(index)))
     elif timestamps.empty:
         return pd.DatetimeIndex([], tz="UTC")
     else:
-        start = floor_to_hour(timestamps.min().to_pydatetime())
-        end = floor_to_hour(timestamps.max().to_pydatetime())
-        grid = pd.date_range(start, end, freq="1h")
+        start = floor_to_frequency(timestamps.min().to_pydatetime(), freq)
+        end = floor_to_frequency(timestamps.max().to_pydatetime(), freq)
+        grid = pd.date_range(start, end, freq=freq)
     if grid.tz is None:
         raise ValueError("hour index must be timezone-aware UTC")
     grid = grid.tz_convert("UTC").unique().sort_values()
@@ -203,18 +208,21 @@ def stream_features(
     *,
     index: pd.DatetimeIndex | Mapping[str, Sequence[object]] | None = None,
     coins: Sequence[str] | None = None,
+    freq: str = "1h",
 ) -> pd.DataFrame:
-    """Aggregate scored posts into hourly features for one stream.
+    """Aggregate scored posts into configured-frequency features for one stream.
 
     Returns one row per ``(coin, timestamp_utc)`` with ``S``, ``dS``, ``D``,
-    ``A``, ``S_plain`` and boolean ``missing``. Empty hours have ``S = 0``,
+    ``A``, ``S_plain`` and boolean ``missing``. Empty bars have ``S = 0``,
     ``S_plain = 0``, ``D = 0``, ``A = 0`` and ``missing = True``.
 
-    ``index`` optionally fixes the continuous hourly grid (a single
+    ``index`` optionally fixes the continuous bar grid (a single
     ``DatetimeIndex`` or a ``{coin: timestamps}`` mapping); otherwise the grid
-    spans the stream's observed hours. ``coins`` lets callers request rows for
-    coins that have no stream posts in the supplied frame.
+    spans the stream's observed bars. ``coins`` lets callers request rows for
+    coins that have no stream posts in the supplied frame. ``freq`` defaults to
+    ``1h`` for backward compatibility and must match the configured frequency.
     """
+    bar_size = bar_delta(freq)
     if stream not in {"news", "crowd"}:
         raise ValueError("stream must be 'news' or 'crowd'")
     if not np.isfinite(k) or float(k) <= 0:
@@ -257,7 +265,7 @@ def stream_features(
         timestamp_series = (
             coin_posts["timestamp_utc"] if not coin_posts.empty else pd.Series(dtype=object)
         )
-        grid = _grid_for_coin(coin, index, timestamp_series)
+        grid = _grid_for_coin(coin, index, timestamp_series, freq)
         if len(grid) == 0:
             continue
 
@@ -278,7 +286,7 @@ def stream_features(
             continue
 
         coin_posts["timestamp_utc"] = _parse_utc(coin_posts["timestamp_utc"], "timestamp_utc")
-        coin_posts["bucket"] = coin_posts["timestamp_utc"].dt.floor("h")
+        coin_posts["bucket"] = coin_posts["timestamp_utc"].dt.floor(freq)
         base, precomputed_weight = _base_weights(coin_posts)
         # Recompute the engagement factor per bar so snapshots after bar close are excluded.
         totals = _engagement_totals(coin_posts)
@@ -286,7 +294,7 @@ def stream_features(
         bucket_records: dict[pd.Timestamp, list[tuple[float, float, str | None]]] = {}
         for idx, row in coin_posts.iterrows():
             bucket = row["bucket"]
-            bar_close = bucket + pd.Timedelta(hours=1)
+            bar_close = bucket + bar_size
             snapshot = snapshots.loc[idx]
             if precomputed_weight:
                 weight = float(base.loc[idx])
@@ -302,12 +310,14 @@ def stream_features(
             cluster_str = None if cluster is None or pd.isna(cluster) else str(cluster)
             bucket_records.setdefault(bucket, []).append((weight, s_value, cluster_str))
 
-        # Compute on a continuous hourly grid so dS = S(t) - S(t - 1h) is
-        # defined even when the caller's requested index has a missing bar.
-        continuous = pd.date_range(grid.min().floor("h"), grid.max().floor("h"), freq="1h")
+        # Compute on a continuous configured-frequency grid so dS = S(t) - S(t - freq)
+        # is defined even when the caller's requested index has a missing bar.
+        start = pd.Timestamp(floor_to_frequency(grid.min().to_pydatetime(), freq))
+        end = pd.Timestamp(floor_to_frequency(grid.max().to_pydatetime(), freq))
+        continuous = pd.date_range(start, end, freq=freq)
         grid_records: list[dict[str, object]] = []
         for timestamp in continuous:
-            bucket = timestamp.floor("h")
+            bucket = timestamp.floor(freq)
             rows = bucket_records.get(bucket)
             if not rows:
                 grid_records.append(

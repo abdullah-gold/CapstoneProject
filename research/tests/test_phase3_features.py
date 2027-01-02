@@ -694,6 +694,8 @@ def test_walk_forward_no_overlap() -> None:
 def test_no_future_in_features() -> None:
     bars = _bars()
     config = load_default_config()
+    # Hourly synthetic fixture; shipped config defaults to 4h.
+    config.data.frequency = "1h"
     config.sources.influencer.enabled = True
     market = compute_market_features(
         bars,
@@ -865,6 +867,7 @@ def test_no_future_in_features() -> None:
 def test_pipeline_runs_without_influencer() -> None:
     bars = _bars()
     config = load_default_config()
+    config.data.frequency = "1h"
     config.sources.influencer.enabled = False
     market = compute_market_features(
         bars,

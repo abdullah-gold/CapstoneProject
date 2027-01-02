@@ -7,6 +7,8 @@ from dataclasses import dataclass
 import numpy as np
 import pandas as pd
 
+from ..utils.frequency import bars_for_hours
+
 
 @dataclass(frozen=True)
 class RegimeCutoffs:
@@ -40,14 +42,42 @@ def _normalise_prices(prices: pd.DataFrame) -> pd.DataFrame:
     return frame.sort_values("timestamp_utc").reset_index(drop=True)
 
 
-def _rolling_stats(prices: pd.DataFrame, window: int) -> pd.DataFrame:
-    if window <= 0:
+def _infer_bar_hours(timestamps: pd.Series) -> float:
+    """Infer bar spacing in hours from the median timestamp delta."""
+    if len(timestamps) < 2:
+        return 1.0
+    diffs = timestamps.diff().dropna()
+    if diffs.empty:
+        return 1.0
+    median = diffs.median()
+    hours = float(median.total_seconds()) / 3600.0
+    return hours if hours > 0.0 else 1.0
+
+
+def _rolling_stats(
+    prices: pd.DataFrame,
+    window_hours: int,
+    *,
+    freq: str | None = None,
+) -> pd.DataFrame:
+    """Compute trailing volatility using a wall-clock window in hours.
+
+    ``RegimeCutoffs.vol_window_hours`` keeps its contract as a duration in
+    hours. Bar count is derived from the configured frequency (or inferred
+    from the observed timestamp spacing when no frequency is supplied), so a
+    24h window is 24 bars at 1h and 6 bars at 4h.
+    """
+    if window_hours <= 0:
         raise ValueError("vol_window_hours must be positive")
     frame = _normalise_prices(prices)
+    if freq is not None:
+        bars = bars_for_hours(float(window_hours), freq)
+    else:
+        bars = max(1, int(round(float(window_hours) / _infer_bar_hours(frame["timestamp_utc"]))))
     log_return = np.log(frame["close"] / frame["close"].shift(1))
     frame["_log_return"] = log_return
-    frame["_vol"] = log_return.rolling(window, min_periods=window).std(ddof=0)
-    frame["_mean_return"] = log_return.rolling(window, min_periods=window).mean()
+    frame["_vol"] = log_return.rolling(bars, min_periods=bars).std(ddof=0)
+    frame["_mean_return"] = log_return.rolling(bars, min_periods=bars).mean()
     return frame
 
 
@@ -57,15 +87,21 @@ def fit_regime(
     q: float,
     *,
     vol_window_hours: int = 24,
+    freq: str | None = None,
 ) -> RegimeCutoffs:
-    """Fit the high-volatility quantile using bars at or before ``train_end``."""
+    """Fit the high-volatility quantile using bars at or before ``train_end``.
+
+    ``vol_window_hours`` is a wall-clock duration; ``freq`` optionally states
+    the configured bar frequency. Without ``freq`` it is inferred from price
+    timestamp spacing (1h remains the default for legacy hourly fixtures).
+    """
     if not 0.0 < float(q) <= 1.0:
         raise ValueError("q must be in (0, 1]")
     end = pd.Timestamp(train_end)
     if end.tzinfo is None:
         raise ValueError("train_end must be timezone-aware UTC")
     end = end.tz_convert("UTC")
-    frame = _rolling_stats(prices, int(vol_window_hours))
+    frame = _rolling_stats(prices, int(vol_window_hours), freq=freq)
     training = frame[frame["timestamp_utc"] <= end]["_vol"].dropna()
     if training.empty:
         raise ValueError("not enough training prices to fit regime cut-offs")
@@ -77,14 +113,21 @@ def fit_regime(
     )
 
 
-def label_regime(prices: pd.DataFrame, cutoffs: RegimeCutoffs) -> pd.Series:
+def label_regime(
+    prices: pd.DataFrame,
+    cutoffs: RegimeCutoffs,
+    *,
+    freq: str | None = None,
+) -> pd.Series:
     """Label bars causally as high-vol, bull or bear.
 
     Rows without enough trailing history to compute the rolling window are
-    returned as ``None`` so callers cannot silently invent a regime.
+    returned as ``None`` so callers cannot silently invent a regime. The
+    cutoffs window is a wall-clock duration converted to bars using ``freq``
+    when given, otherwise inferred from the price timestamps.
     """
     ordered = _normalise_prices(prices)
-    stats = _rolling_stats(ordered, cutoffs.vol_window_hours)
+    stats = _rolling_stats(ordered, cutoffs.vol_window_hours, freq=freq)
     labels: list[str | None] = []
     for vol, mean_return in zip(stats["_vol"], stats["_mean_return"], strict=True):
         if pd.isna(vol) or pd.isna(mean_return):

@@ -11,19 +11,36 @@ from cryptoverse.config import load_config, load_influencers, load_source_trust
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def test_shipped_config_loads_with_master_prompt_defaults() -> None:
+def test_shipped_config_loads_with_initial_testing_configuration() -> None:
     cfg = load_config(ROOT / "config/config.yaml")
 
     assert cfg.project.name == "cryptoverse"
     assert cfg.project.language == "en"
-    assert cfg.data.coins == ["BTC", "ETH", "SOL"]
+    # Initial-testing configuration: six liquid USDT pairs on 4h bars. This is
+    # an approved deviation from the master-prompt BTC/ETH/SOL hourly default;
+    # the code keeps 1h compatibility and 1h remains the typed model default.
+    assert cfg.data.coins == ["BTC", "ETH", "SOL", "BNB", "XRP", "DOGE"]
     assert cfg.data.delisted_coins == []
-    assert cfg.data.frequency == "1h"
+    assert cfg.data.frequency == "4h"
     assert cfg.data.history_months == 12
     assert cfg.sources.binance.enabled is True
     assert cfg.sources.binance.base_url == "https://api.binance.com"
     assert cfg.sources.binance.page_limit == 1000
+    assert cfg.sources.news.enabled is True
+    assert cfg.sources.reddit.enabled is False
+    assert cfg.sources.reddit.mock is True
+    assert cfg.sources.reddit.subreddits == [
+        "CryptoCurrency",
+        "Bitcoin",
+        "ethereum",
+        "solana",
+        "CryptoMarkets",
+    ]
     assert cfg.sources.influencer.enabled is False
+    assert cfg.sources.influencer.platform == "x"
+    assert cfg.sources.telegram.enabled is False
+    assert cfg.sources.telegram.mode == "public_channel"
+    assert cfg.sources.telegram.channels == []
     assert cfg.filtering.tau_age_days == 7
     assert cfg.filtering.tau_followers == 10
     assert cfg.filtering.tau_karma == 10
@@ -68,7 +85,13 @@ def test_shipped_source_files_exist_and_have_no_invented_entries() -> None:
     assert trust.news_tiers.tier_2 == 0.7
     assert trust.crowd.default == 0.5
     assert trust.influencer.default == 0.8
-    assert trust.feeds == []
+    assert [(feed.name, feed.url, feed.tier) for feed in trust.feeds] == [
+        ("cointelegraph", "https://cointelegraph.com/rss", "tier_1"),
+        ("decrypt", "https://decrypt.co/feed", "tier_1"),
+        ("bitcoinmagazine", "https://bitcoinmagazine.com/feed/", "tier_2"),
+        ("cryptoslate", "https://cryptoslate.com/feed/", "tier_2"),
+    ]
+    assert all(feed.enabled for feed in trust.feeds)
     assert trust.crowd.subreddits["Bitcoin"] == 0.5
 
     influencers = load_influencers(influencers_path)

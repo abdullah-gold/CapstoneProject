@@ -8,10 +8,13 @@ reason in `docs/decisions.md`.
 
 - All timestamps are ISO-8601 UTC, timezone-aware. Naive timestamps are rejected
   and aware timestamps are normalized to UTC.
-- `timestamp_utc` on a bar is the bar **start** `t`. The bar covers `[t, t + 1h)`.
+- `timestamp_utc` on a bar is the bar **start** `t`. The bar covers `[t, t + freq)`
+  where `freq` is the configured frequency (`1h` or `4h`; shipped initial
+  testing uses `4h`).
 - Features for bar `t` use only posts and prices with timestamp strictly before
-  `t + 1h` (information available at the close of bar `t`).
-- The target of bar `t` is the return and direction of bar `t + 1`.
+  `t + freq` (information available at the close of bar `t`).
+- The target of bar `t` is the return and direction of bar `t + freq` (the next
+  bar).
 - Coin symbols are uppercase (`BTC`, `ETH`, `SOL`, plus any configured coin).
 - Unknown fields are rejected (`extra="forbid"`) so schema drift fails loudly.
 - Text fields are stored verbatim and treated strictly as data, never as
@@ -26,7 +29,7 @@ reason in `docs/decisions.md`.
 | `raw_posts` | JSONL | `data/raw/<source>/<YYYY-MM-DD>.jsonl` | Append-only, never edited; `<source>` is `news`, `crowd` or `influencer`, day is UTC publish day |
 | `filtered_posts` | Parquet | `data/processed/filtered_posts.parquet` | One row per raw post |
 | `scored_posts` | Parquet | `data/processed/scored_posts.parquet` | One row per raw post |
-| `hourly_features` | Parquet | `data/processed/hourly_features.parquet` | One row per coin and hour |
+| `hourly_features` | Parquet | `data/processed/hourly_features.parquet` | One row per coin and configured-frequency bar |
 | `predictions` | Parquet | `data/results/predictions.parquet` | One row per prediction |
 
 ## raw_klines
@@ -39,7 +42,7 @@ One JSON object per line, appended to the file for the UTC day of the kline
 | --- | --- | --- |
 | `source` | string | Always `binance` |
 | `symbol` | string | Trading pair, e.g. `BTCUSDT` |
-| `interval` | string | Binance interval, e.g. `1h` |
+| `interval` | string | Binance interval, e.g. `1h` or `4h` (shipped initial testing uses `4h`) |
 | `collected_at_utc` | datetime (UTC) | When the record was fetched |
 | `kline` | array | Raw Binance kline: `[open_time_ms, open, high, low, close, volume, close_time_ms, quote_volume, trades, taker_base, taker_quote, ignore]` |
 
@@ -59,7 +62,7 @@ Part C sections 22-23 and the bot feature list.
 | `post_id` | string | no | Stable ID from the source; unique across raw files |
 | `timestamp_utc` | datetime (UTC) | no | Publish time |
 | `source_type` | `news \| crowd \| influencer` | no | Stream the item belongs to |
-| `platform` | string | no | Source platform, e.g. `reddit`, `rss`, `x` |
+| `platform` | string | no | Source platform, e.g. `reddit`, `reddit_mock`, `rss`, `x` |
 | `coin` | string | no | Mentioned asset, e.g. `BTC` |
 | `text` | string | no | Verbatim post or article text |
 | `author_id` | string | no | Author or outlet identifier from the source |
@@ -95,7 +98,9 @@ Storage and identity notes:
 - `engagement_collected_at_utc` is null for RSS items because feeds do not
   provide an engagement snapshot; Reddit and X store the collection time of
   the counts. Negative Reddit scores are clamped to 0 to satisfy the
-  non-negative schema.
+  non-negative schema. Deterministic Reddit mock fixtures use
+  `platform="reddit_mock"` and `mock-reddit:` post IDs so they cannot be
+  mistaken for real Reddit data.
 - `lang` is `en` for configured English feeds and Reddit; X posts with a
   language other than `en` are skipped.
 
@@ -137,17 +142,20 @@ Validation enforces `s = p_pos - p_neg` and `c = max(...)` within `1e-6`.
 
 ## hourly_features
 
-One row per coin and hour. Market features are setting A; `S_plain_*` is
-setting B; weighted stream features, influencer signal, regime and interactions
-are setting C.
+One row per coin and configured-frequency bar (`1h` or `4h`; artifact and
+schema names are kept for contract compatibility). Market features are setting
+A; `S_plain_*` is setting B; weighted stream features, influencer signal,
+regime and interactions are setting C.
 
 Phase 1 writes the market subset to `market_features.parquet`: keys, OHLCV,
 the six `return_lag_*` columns, volatility, RSI, MACD, volume change, calendar
 encodings, `target_return` and `target_direction`. The output is computed on a
-continuous hourly grid; warm-up rows (the first 33 bars for default settings)
-and rows at missing bars are dropped. `target_return` (and therefore
-`target_direction`) is null when the next bar is unavailable, including the
-latest bar. No price or volume gaps are filled with invented values.
+continuous configured-frequency grid; warm-up rows (bar counts, e.g. the first
+33 bars for default settings) and rows at missing bars are dropped.
+`volatility_24h` uses the wall-clock 24-hour window converted to bars (`6` at
+`4h`). `target_return` (and therefore `target_direction`) is null when the next
+bar is unavailable, including the latest bar. No price or volume gaps are
+filled with invented values.
 
 | Group | Fields |
 | --- | --- |
@@ -213,7 +221,7 @@ to the largest calibration residual when the rank exceeds `n`).
 These rules are enforced by tests from Phase 1 for market features and from
 Phase 3 for stream features:
 
-1. Features at bar `t` never use data with timestamp >= `t + 1h`.
+1. Features at bar `t` never use data with timestamp >= `t + freq` (configured bar frequency).
 2. Scalers, thresholds, regime cut-offs, `beta_j`, ARIMA orders and bot-model
    training are fit on the training fold only.
 3. Shifting future inputs must not change already computed past features.

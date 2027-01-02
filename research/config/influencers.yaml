@@ -3,9 +3,11 @@
 # Handles are intentionally empty in Phase 0: do not invent accounts or inclusion reasons.
 
 inclusion_rule: >
-  Public X accounts that primarily post crypto market analysis for BTC, ETH or SOL,
-  selected before the study period starts, with a written reason for inclusion for each
-  account. Selection must not depend on later price performance.
+  Public X accounts that primarily post crypto market analysis for the configured
+  research coins (BTC, ETH, SOL, BNB, XRP, DOGE), selected before the study period
+  starts, with a written reason for inclusion for each account. Selection must not
+  depend on later price performance. X ingestion remains disabled with zero budget
+  and no accounts until explicit written approval and credentials exist.
 
 accounts: []
 # Example entry (fill in only for a real selected account):

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import math
 import re
 from datetime import UTC, datetime
@@ -13,13 +14,15 @@ import numpy as np
 import pandas as pd
 
 from .. import __version__
-from ..config import AppConfig
+from ..config import AppConfig, load_influencers, load_source_trust
 from ..evaluation.experiment import BACKTEST_FILENAME, METADATA_FILENAME
 from ..features.build_table import HOURLY_FEATURES_FILENAME
 from ..features.market_features import MARKET_FEATURES_FILENAME
 from ..features.settings_abc import encode_setting_features
+from ..ingest.status import source_status_list, source_statuses
 from ..utils.time import format_utc, utc_now
 
+LOGGER = logging.getLogger(__name__)
 RUN_ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 RESULT_FILE_PREFERENCE = (
     "aggregate_metrics.parquet",
@@ -150,12 +153,32 @@ class ApiDataService:
         return self.service_version
 
     # ---------------------------------------------------------------- health
+    def _safe_trust_config(self):
+        try:
+            return load_source_trust(self.base_dir / self.config.trust_file)
+        except Exception as exc:  # health must stay available even with missing/bad files
+            LOGGER.warning("source trust config unavailable for health status: %s", exc)
+            return None
+
+    def _safe_influencer_config(self):
+        try:
+            return load_influencers(self.base_dir / self.config.influencers_file)
+        except Exception as exc:  # health must stay available even with missing/bad files
+            LOGGER.warning("influencer list config unavailable for health status: %s", exc)
+            return None
+
     def health(self) -> dict[str, Any]:
+        statuses = source_statuses(
+            self.config,
+            trust_config=self._safe_trust_config(),
+            influencer_config=self._safe_influencer_config(),
+        )
         return {
             **self._meta(last_updated=utc_now()),
             "status": "ok",
             "service": self.config.project.name,
             "version": __version__,
+            "sources": source_status_list(statuses),
         }
 
     # ----------------------------------------------------------------- coins

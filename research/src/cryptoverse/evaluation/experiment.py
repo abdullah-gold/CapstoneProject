@@ -339,7 +339,10 @@ class ExperimentRunner:
         diagnostic_frame = merged
         if coin is not None and "coin" in merged.columns:
             diagnostic_frame = merged[merged["coin"].astype(str) == str(coin)]
-        engagement_diagnostics = engagement_snapshot_diagnostics(diagnostic_frame)
+        engagement_diagnostics = engagement_snapshot_diagnostics(
+            diagnostic_frame,
+            freq=self.config.data.frequency,
+        )
         merged = apply_post_ablation(merged, variant)
         stats = {
             "selected_bot_model": model.selected,
@@ -934,7 +937,14 @@ class ExperimentRunner:
         backtest_details: dict[str, Any] = {}
         for slippage in slippages:
             slippage_value = float(slippage)
-            result = backtest(p_up, y_true, fee, slippage_value, threshold)
+            result = backtest(
+                p_up,
+                y_true,
+                fee,
+                slippage_value,
+                threshold,
+                freq=self.config.data.frequency,
+            )
             _, net_returns, _ = simulate_positions(p_up, y_true, fee, slippage_value, threshold)
             simulations[slippage_value] = (result, net_returns)
             backtest_details[f"{slippage_value:g}"] = result.as_dict()
@@ -1069,7 +1079,12 @@ class ExperimentRunner:
         backtest_rows: list[dict[str, Any]] = []
         for slippage in slippages:
             parts = [simulations[slippage] for simulations in fold_simulations]
-            combined = combine_backtests(parts, fee=fee, slippage=float(slippage))
+            combined = combine_backtests(
+                parts,
+                fee=fee,
+                slippage=float(slippage),
+                freq=self.config.data.frequency,
+            )
             row = {
                 "run_id": self.run_id,
                 "model": model_label,

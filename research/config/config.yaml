@@ -11,11 +11,13 @@ trust_file: config/source_trust.yaml
 influencers_file: config/influencers.yaml
 
 data:
-  coins: [BTC, ETH, SOL]
+  # Initial-testing configuration (approved deviation from the master-prompt
+  # BTC/ETH/SOL hourly default): six liquid Binance USDT pairs on 4h bars.
+  coins: [BTC, ETH, SOL, BNB, XRP, DOGE]
   # Record delisted assets here instead of dropping them (survivorship bias).
   # None are supplied by the team yet, so the shipped list stays empty.
   delisted_coins: []
-  frequency: 1h # hourly bars; 4h is optional
+  frequency: 4h # 4h bars for the initial testing window; code keeps 1h compatibility
   history_months: 12
   timezone: UTC
   raw_dir: data/raw # append-only raw JSONL by source and day
@@ -42,7 +44,12 @@ sources:
     backoff_base_seconds: 0.5
     backoff_max_seconds: 30.0
   reddit:
-    enabled: true
+    # Official OAuth architecture is preserved, but live collection must stay
+    # disabled until Reddit access/terms and credentials are approved. With
+    # mock: true the ingest stage writes clearly labelled deterministic
+    # synthetic crowd fixtures for local testing and makes no network calls.
+    enabled: false
+    mock: true
     subreddits: [CryptoCurrency, Bitcoin, ethereum, solana, CryptoMarkets]
     base_url: https://oauth.reddit.com
     token_url: https://www.reddit.com/api/v1/access_token
@@ -54,12 +61,25 @@ sources:
     user_cache_file: reddit_users.json
     language: en
   influencer:
-    enabled: false # X only after a paid key and an explicit budget are approved
+    # X integration stays in the architecture; no paid requests or charges are
+    # allowed until explicit approval, X_BEARER_TOKEN and a non-zero budget.
+    enabled: false
     platform: x
     base_url: https://api.x.com/2
     max_results_per_request: 100
     request_timeout_seconds: 30
     budget_file: x_budget_usage.json
+  telegram:
+    # Disabled placeholder for future approved public-channel support. No
+    # network calls are implemented or made while disabled.
+    enabled: false
+    mode: public_channel
+    channels: []
+    base_url: https://api.telegram.org
+    request_timeout_seconds: 30
+    max_retries: 5
+    backoff_base_seconds: 0.5
+    backoff_max_seconds: 30.0
 
 filtering:
   tau_age_days: 7 # starting value; tune_thresholds re-selects on each fold's labels
@@ -77,8 +97,10 @@ sentiment:
   shrinkage_k: 1.0
 
 influencer:
+  # Wall-clock response horizon; beta uses the first configured bar at or after
+  # t_e + h hours (1h frequency: 3 hours = 3 bars; 4h: first bar >= 3h = 4h).
   response_horizon_hours: 3 # starting value; tuned on each fold's validation slice
-  decay_tau_hours: 6
+  decay_tau_hours: 6 # wall-clock exponential decay constant in hours
   beta_shrinkage_lambda: 5
   tune_on_validation: true # grid search inside each training fold, never on test data
   response_horizon_grid: [1, 2, 3, 4, 5, 6]
@@ -89,11 +111,15 @@ influencer:
     max_total_reads: 0
 
 regime:
+  # Wall-clock trailing volatility window (24 bars at 1h, 6 bars at 4h).
   vol_window_hours: 24
   high_vol_percentile: 0.80
 
 features:
+  # Bar counts (24 bars = 1 day at 1h, 4 days at 4h).
   sequence_length: 24
+  # Names are kept for schema compatibility; values are lag counts in bars at
+  # the configured frequency (hours when frequency is 1h).
   return_lags_hours: [1, 2, 3, 6, 12, 24]
 
 walk_forward:

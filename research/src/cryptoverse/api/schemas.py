@@ -11,6 +11,7 @@ from ..schemas import CoinCode, UtcDatetime
 StreamName = Literal["news", "crowd", "influencer"]
 ModelName = Literal["xgboost", "credsent_xgb"]
 SettingName = Literal["A", "B", "C"]
+SourceStatusName = Literal["working", "disabled", "awaiting_credentials", "mock", "error"]
 
 
 class ApiModel(BaseModel):
@@ -30,10 +31,16 @@ class ErrorResponse(Envelope):
     detail: Any
 
 
+class SourceStatus(ApiModel):
+    status: SourceStatusName
+    detail: str
+
+
 class HealthResponse(Envelope):
     status: Literal["ok"] = "ok"
     service: str
     version: str
+    sources: dict[str, SourceStatus] = Field(default_factory=dict)
 
 
 class CoinInfo(ApiModel):

@@ -220,7 +220,7 @@ def test_ingest_binance_uses_storage_and_is_idempotent(tmp_path: Path) -> None:
     assert first[0].written == 3
     assert first[0].skipped == 0
     assert calls[0][0] == "BTCUSDT"
-    assert calls[0][1] == "1h"
+    assert calls[0][1] == "4h"
 
     second = ingest_binance(
         config, ["BTC"], T0, window_end, tmp_path, client=FakeClient(), collected_at=collected

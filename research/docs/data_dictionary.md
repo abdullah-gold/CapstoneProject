@@ -2,24 +2,28 @@
 
 Definitions for derived values and column names used across the research
 datasets. File formats and validation constraints are in `docs/schemas.md`.
+The code supports `1h` and `4h` bars; the shipped initial-testing config uses
+`4h` with six coins (`BTC`, `ETH`, `SOL`, `BNB`, `XRP`, `DOGE`), while `1h`
+remains the master-prompt default and is supported. Column names such as
+`volatility_24h` and `return_lag_*` are preserved for schema compatibility.
 
 ## Time and targets
 
-- `t`: start of hourly bar, UTC.
-- `r(t) = ln(close(t) / close(t - 1))` for a completed bar; prediction target is
-  `target_return = r(t + 1)`.
+- `t`: start of a bar on the configured frequency grid (`1h` or `4h`), UTC.
+- `r(t) = ln(close(t) / close(t - freq))` for a completed bar; prediction target
+  is `target_return = r(t + freq_bar)` (next bar's return).
 - `target_direction = 1` if `target_return > 0`, else `0`.
-- Bar `t` features only use posts and prices with timestamp before `t + 1h`.
-  This includes the bar starting at `t`, whose close is known at `t + 1h`.
-- Bars are first placed on a continuous `1h` (or configured) grid; lags and
+- Bar `t` features only use posts and prices with timestamp before `t + freq`.
+  This includes the bar starting at `t`, whose close is known at `t + freq`.
+- Bars are first placed on a continuous configured-frequency grid; lags and
   rolling windows do not silently shorten across gaps.
 
 ## Market features (setting A)
 
 | Feature | Definition |
 | --- | --- |
-| `return_lag_k` | Log return `r(t - (k - 1))`; `return_lag_1 = r(t)` is the latest completed bar and `return_lag_24 = r(t - 23)` |
-| `volatility_24h` | Population standard deviation (`ddof=0`) of the last 24 hourly log returns ending at bar `t` |
+| `return_lag_k` | Log return `r(t - (k - 1))` in bars; `return_lag_1 = r(t)` is the latest completed bar and `return_lag_24 = r(t - 23)` (24 bars, not necessarily 24 hours at `4h`) |
+| `volatility_24h` | Population standard deviation (`ddof=0`) of log returns over the trailing wall-clock 24-hour window (`24` bars at `1h`, `6` bars at `4h`) ending at bar `t` |
 | `rsi_14` | Relative Strength Index over 14 bars using Wilder smoothing (`100` in a pure uptrend, `0` in a pure downtrend) |
 | `macd` | `EMA_12(close) - EMA_26(close)` |
 | `macd_signal` | 9-period EMA of `macd` |
@@ -77,33 +81,36 @@ instead of inventing a target. `target_direction` is null whenever
 subreddit value with fallback to `crowd.default`, influencer by
 `influencer.default`. All weights are placeholder values until ablated.
 
-## Stream features (per coin and hour, streams `news` and `crowd`)
+## Stream features (per coin and bar, streams `news` and `crowd`)
 
 | Feature | Definition |
 | --- | --- |
-| `S` | `sum(w * s) / (sum(w) + k)` over posts with timestamp < `t + 1h`; 0 when no posts |
-| `dS` | `S(t) - S(t - 1h)` on the continuous hourly grid |
-| `D` | Population weighted standard deviation of `s` within the hour (disagreement) |
+| `S` | `sum(w * s) / (sum(w) + k)` over posts with timestamp < `t + freq`; 0 when no posts |
+| `dS` | `S(t) - S(t - freq)` on the continuous configured-frequency grid |
+| `D` | Population weighted standard deviation of `s` within the bar (disagreement) |
 | `A` | `ln(1 + number of distinct cluster_id values)` after duplicate collapse (stored as `A_news`, `A_crowd`) |
-| `missing` | 1 when no posts are available for that hour (`missing_news`, `missing_crowd`) |
+| `missing` | 1 when no posts are available for that bar (`missing_news`, `missing_crowd`) |
 | `S_plain` | Unweighted, unfiltered mean of `s` with no shrinkage, used only in setting B |
 
 ## Influencer signal
 
-- `beta_j`: shrunk mean of `sign(s_e) * ln(P(t_e + h) / P(t_e))` over
-  influencer `j`'s posts whose response window `t_e + h` ended inside the
-  training window:
+- `beta_j`: shrunk mean of `sign(s_e) * ln(P(response_bar) / P(t_e))` over
+  influencer `j`'s posts whose response window `t_e + h` hours ended inside
+  the training window, where `response_bar` is the first configured bar at or
+  after `t_e + h` hours:
   `beta_shrunk = beta * n_j / (n_j + lambda)`.
 - `I_influencer(t)`: sum over posts bucketed at or before bar `t` of
   `s_e * beta_j(e) * exp(-(t - bucket_e) / tau)`, where `bucket_e` is the start
-  of the post's UTC hour. Null when influencer stream is off.
-- Price times for beta use the hourly close at the post's bar start and the
-  close `h` bars later; only response bars at or before `train_end` count.
+  of the post's UTC bar and `tau` is in wall-clock hours. Null when influencer
+  stream is off.
+- Price times for beta use the configured-frequency close at the post's bar
+  start and at the response bar; only response bars at or before `train_end`
+  count.
 
 ## Regime
 
-- `high-vol` if rolling 24-hour volatility exceeds the 80th percentile of the
-  training window.
+- `high-vol` if rolling 24-hour volatility (converted to bars for the
+  configured frequency) exceeds the 80th percentile of the training window.
 - Otherwise `bull` if rolling mean return > 0, else `bear`.
 - Cut-offs are fit per fold on training data only.
 
@@ -118,7 +125,7 @@ subreddit value with fallback to `crowd.default`, influencer by
 
 ## Evaluation terms
 
-- `y_true_return`, `y_hat_return`: true and predicted next-hour log return.
+- `y_true_return`, `y_hat_return`: true and predicted next-bar log return.
 - `p_up`: model probability of upward direction (for SVR/naive/ARIMA this is
   the forecast sign in `{0, 1}`; for XGBoost it is the classifier probability).
 - `MAE`: `mean(|y_hat - y_true|)`.
@@ -141,7 +148,8 @@ subreddit value with fallback to `crowd.default`, influencer by
 - `net return per bar`: `position(t - 1) * r(t) - cost * abs(position(t) - position(t - 1))`.
 - Costs: fee `0.001` per trade, default slippage `0.0005`; sensitivity grid
   `[0, 0.0005, 0.001, 0.002]`.
-- Sharpe annualization for 24/7 hourly data uses `sqrt(8760)`.
+- Sharpe annualization for 24/7 bars uses `sqrt(365 * 24 / freq_hours)`:
+  `sqrt(8760)` at `1h` and `sqrt(2190)` at `4h`.
 
 ## Tuning provenance
 

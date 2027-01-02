@@ -259,6 +259,8 @@ def _write_synthetic_environment(tmp_path: Path, *, hours: int = 132) -> Path:
 
     config_data = yaml.safe_load(CONFIG_PATH.read_text(encoding="utf-8"))
     config_data["data"]["coins"] = ["BTC"]
+    # Synthetic fixture only: hourly bars, independent of the shipped 4h config.
+    config_data["data"]["frequency"] = "1h"
     # Synthetic fixture only: verifies delisted assets are recorded, not dropped.
     config_data["data"]["delisted_coins"] = ["TESTDELIST"]
     config_data["sources"]["influencer"]["enabled"] = False

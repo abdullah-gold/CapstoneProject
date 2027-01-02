@@ -91,6 +91,9 @@ class RedditSourceConfig(ConfigModel):
     backoff_max_seconds: float = Field(default=30.0, gt=0)
     user_cache_file: str = "reddit_users.json"
     language: Literal["en"] = "en"
+    # Deterministic synthetic Reddit fixtures for local testing only. Mock mode
+    # never makes network calls or requires OAuth credentials.
+    mock: bool = False
 
 
 class InfluencerSourceConfig(ConfigModel):
@@ -102,11 +105,25 @@ class InfluencerSourceConfig(ConfigModel):
     budget_file: str = "x_budget_usage.json"
 
 
+class TelegramSourceConfig(ConfigModel):
+    """Disabled placeholder for future public-channel Telegram support."""
+
+    enabled: bool = False
+    mode: Literal["public_channel"] = "public_channel"
+    channels: list[str] = Field(default_factory=list)
+    base_url: str = "https://api.telegram.org"
+    request_timeout_seconds: PositiveInt = 30
+    max_retries: int = Field(default=5, ge=0)
+    backoff_base_seconds: float = Field(default=0.5, gt=0)
+    backoff_max_seconds: float = Field(default=30.0, gt=0)
+
+
 class SourcesConfig(ConfigModel):
     binance: BinanceSourceConfig
     news: NewsSourceConfig
     reddit: RedditSourceConfig
     influencer: InfluencerSourceConfig
+    telegram: TelegramSourceConfig = Field(default_factory=TelegramSourceConfig)
 
 
 class FilteringConfig(ConfigModel):

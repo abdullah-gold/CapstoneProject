@@ -52,11 +52,14 @@ from .ingest.binance import binance_symbol, ingest_binance
 from .ingest.influencers import XCredentialsError, ingest_influencers
 from .ingest.news import ingest_news
 from .ingest.social import RedditCredentialsError, ingest_reddit
+from .ingest.status import source_statuses
 from .ingest.storage import read_raw_posts
+from .ingest.telegram import TelegramError, ingest_telegram
 from .sentiment.finbert import FinBertScorer
 from .sentiment.pipeline import score_posts, write_scored_posts
+from .utils.frequency import floor_to_frequency
 from .utils.logging import configure_logging, get_logger, new_run_id
-from .utils.time import floor_to_hour, parse_iso_utc, utc_now
+from .utils.time import parse_iso_utc, utc_now
 
 STAGES = (
     "ingest",
@@ -69,7 +72,7 @@ STAGES = (
     "eval",
     "report",
 )
-SOURCES = ("binance", "news", "reddit", "influencer")
+SOURCES = ("binance", "news", "reddit", "influencer", "telegram")
 FILTERED_POSTS_FILENAME = "filtered_posts.parquet"
 SCORED_POSTS_FILENAME = "scored_posts.parquet"
 BOT_LABELS_FILENAME = "bot_labels.csv"
@@ -145,7 +148,7 @@ def _selected_coins(config: AppConfig, requested: list[str] | None) -> list[str]
 
 
 def _window(config: AppConfig, args: argparse.Namespace) -> tuple:
-    end = parse_iso_utc(args.end) if args.end else floor_to_hour(utc_now())
+    end = parse_iso_utc(args.end) if args.end else floor_to_frequency(utc_now(), config.data.frequency)
     if args.start:
         start = parse_iso_utc(args.start)
     else:
@@ -163,35 +166,72 @@ def _run_ingest(config: AppConfig, base_dir: Path, args: argparse.Namespace) -> 
     logger = get_logger("cryptoverse.cli.ingest", run_id=run_id)
     print(f"run_id={run_id}")
 
+    trust_config = None
+    influencer_config = None
+    try:
+        trust_config = load_source_trust(base_dir / config.trust_file)
+    except (FileNotFoundError, ValueError) as exc:
+        logger.warning("source trust file not available: %s", exc)
+    try:
+        influencer_config = load_influencers(base_dir / config.influencers_file)
+    except (FileNotFoundError, ValueError) as exc:
+        logger.warning("influencer list file not available: %s", exc)
+
+    errors: dict[str, str] = {}
+    statuses = source_statuses(
+        config,
+        trust_config=trust_config,
+        influencer_config=influencer_config,
+        errors=errors,
+    )
+    for name in SOURCES:
+        entry = statuses[name]
+        print(f"source {name}: status={entry['status']} detail={entry['detail']}")
+
     if "binance" in selected:
         if config.sources.binance.enabled:
-            summaries = ingest_binance(config, coins, start, end, base_dir, run_id=run_id)
-            for summary in summaries:
-                print(
-                    f"{summary.coin} ({summary.symbol}): fetched={summary.fetched} "
-                    f"written={summary.written} skipped={summary.skipped}"
-                )
+            try:
+                summaries = ingest_binance(config, coins, start, end, base_dir, run_id=run_id)
+                for summary in summaries:
+                    print(
+                        f"{summary.coin} ({summary.symbol}): fetched={summary.fetched} "
+                        f"written={summary.written} skipped={summary.skipped}"
+                    )
+            except (RuntimeError, ValueError) as exc:
+                logger.error("binance ingestion failed: %s", exc)
+                errors["binance"] = str(exc)
+                print(f"binance: error={exc}")
         else:
             logger.warning("binance source disabled in config.yaml; skipping")
 
     if "news" in selected:
-        trust_config = load_source_trust(base_dir / config.trust_file)
-        summaries = ingest_news(
-            config,
-            trust_config,
-            start_utc=start,
-            end_utc=end,
-            base_dir=base_dir,
-            run_id=run_id,
-        )
-        for summary in summaries:
-            if summary.error:
-                print(f"news {summary.feed}: error={summary.error}")
-            else:
-                print(
-                    f"news {summary.feed}: fetched={summary.fetched} "
-                    f"written={summary.written} skipped={summary.skipped}"
-                )
+        if not config.sources.news.enabled:
+            logger.warning("news source disabled in config.yaml; skipping")
+        elif trust_config is None:
+            logger.error("news ingestion skipped: source trust file not available")
+            errors["news"] = "source trust file not available"
+            print("news: skipped (source trust file not available)")
+        else:
+            summaries = ingest_news(
+                config,
+                trust_config,
+                start_utc=start,
+                end_utc=end,
+                base_dir=base_dir,
+                run_id=run_id,
+            )
+            feed_errors: list[str] = []
+            for summary in summaries:
+                if summary.error:
+                    feed_errors.append(f"{summary.feed}: {summary.error}")
+                    print(f"news {summary.feed}: error={summary.error}")
+                else:
+                    print(
+                        f"news {summary.feed}: fetched={summary.fetched} "
+                        f"written={summary.written} skipped={summary.skipped}"
+                    )
+            if feed_errors and len(feed_errors) == len(summaries):
+                errors["news"] = "; ".join(feed_errors)
 
     if "reddit" in selected:
         try:
@@ -202,24 +242,58 @@ def _run_ingest(config: AppConfig, base_dir: Path, args: argparse.Namespace) -> 
                 base_dir=base_dir,
                 run_id=run_id,
             )
+            reddit_errors: list[str] = []
             for summary in summaries:
+                prefix = "reddit mock" if summary.mock else "reddit"
                 if summary.error:
-                    print(f"reddit r/{summary.subreddit}: error={summary.error}")
+                    reddit_errors.append(f"r/{summary.subreddit}: {summary.error}")
+                    print(f"{prefix} r/{summary.subreddit}: error={summary.error}")
                 else:
                     print(
-                        f"reddit r/{summary.subreddit}: fetched={summary.fetched} "
+                        f"{prefix} r/{summary.subreddit}: fetched={summary.fetched} "
                         f"written={summary.written} skipped={summary.skipped}"
                     )
-        except RedditCredentialsError as exc:
+            if reddit_errors and len(reddit_errors) == len(summaries):
+                errors["reddit"] = "; ".join(reddit_errors)
+        except (RedditCredentialsError, RuntimeError, ValueError) as exc:
             logger.error("reddit ingestion skipped: %s", exc)
             print(f"reddit: skipped ({exc})")
 
     if "influencer" in selected:
-        influencer_config = load_influencers(base_dir / config.influencers_file)
+        if influencer_config is None:
+            logger.error("influencer ingestion skipped: influencer list file not available")
+            errors["influencer"] = "influencer list file not available"
+            print("influencer: skipped (influencer list file not available)")
+        else:
+            try:
+                summaries = ingest_influencers(
+                    config,
+                    influencer_config,
+                    start_utc=start,
+                    end_utc=end,
+                    base_dir=base_dir,
+                    run_id=run_id,
+                )
+                x_errors: list[str] = []
+                for summary in summaries:
+                    if summary.error:
+                        x_errors.append(f"@{summary.handle}: {summary.error}")
+                        print(f"x @{summary.handle}: error={summary.error}")
+                    else:
+                        print(
+                            f"x @{summary.handle}: fetched={summary.fetched} "
+                            f"written={summary.written} skipped={summary.skipped}"
+                        )
+                if x_errors and len(x_errors) == len(summaries):
+                    errors["influencer"] = "; ".join(x_errors)
+            except (XCredentialsError, RuntimeError, ValueError) as exc:
+                logger.error("influencer ingestion skipped: %s", exc)
+                print(f"influencer: skipped ({exc})")
+
+    if "telegram" in selected:
         try:
-            summaries = ingest_influencers(
+            summaries = ingest_telegram(
                 config,
-                influencer_config,
                 start_utc=start,
                 end_utc=end,
                 base_dir=base_dir,
@@ -227,15 +301,26 @@ def _run_ingest(config: AppConfig, base_dir: Path, args: argparse.Namespace) -> 
             )
             for summary in summaries:
                 if summary.error:
-                    print(f"x @{summary.handle}: error={summary.error}")
+                    print(f"telegram {summary.channel}: error={summary.error}")
                 else:
                     print(
-                        f"x @{summary.handle}: fetched={summary.fetched} "
+                        f"telegram {summary.channel}: fetched={summary.fetched} "
                         f"written={summary.written} skipped={summary.skipped}"
                     )
-        except XCredentialsError as exc:
-            logger.error("influencer ingestion skipped: %s", exc)
-            print(f"influencer: skipped ({exc})")
+        except (TelegramError, RuntimeError, ValueError) as exc:
+            logger.error("telegram ingestion skipped: %s", exc)
+            print(f"telegram: skipped ({exc})")
+
+    if errors:
+        updated = source_statuses(
+            config,
+            trust_config=trust_config,
+            influencer_config=influencer_config,
+            errors=errors,
+        )
+        for name in errors:
+            entry = updated[name]
+            print(f"source {name}: status={entry['status']} detail={entry['detail']}")
 
     return 0
 

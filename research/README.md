@@ -1,9 +1,12 @@
 # CryptoVerse research backend
 
-CryptoVerse is an undergraduate capstone research project forecasting the next-hour
-log-return and up/down direction of BTC, ETH and SOL from hourly market data plus
+CryptoVerse is an undergraduate capstone research project forecasting the next-bar
+log-return and up/down direction of crypto assets from market data plus
 credibility-weighted sentiment from three streams: news, crowd (Reddit) and
-influencers (X).
+influencers (X). The shipped initial-testing configuration uses `4h` bars for
+six Binance USDT pairs (`BTC`, `ETH`, `SOL`, `BNB`, `XRP`, `DOGE`); the code and
+tests keep `1h` compatibility (`BTC`/`ETH`/`SOL` hourly remains the
+master-prompt default).
 
 The research question: does the credibility-weighted sentiment signal improve
 forecasts over (A) market data only and (B) market data plus plain average
@@ -42,6 +45,12 @@ results only.
   validation, settings A/B/C column definitions, walk-forward folds with an
   embargo, and leakage tests (no future features, finished-window beta,
   train-only cut-offs, temporal engagement snapshots).
+- **Initial integration testing (2027-01-02):** six-coin `4h` Binance public
+  configuration, four verified public RSS feeds, Reddit official OAuth kept but
+  disabled with deterministic labelled mock fixtures, X disabled with zero read
+  budget, disabled Telegram placeholder, per-source status reporting and
+  frequency-aware features/evaluation. Details and live smoke results:
+  `docs/integration_testing.md`.
 - **Phase 6:** read-only FastAPI layer (`GET /health`, `/coins`, `/prices`,
   `/sentiment`, `/features`, `/experiments`, `/experiments/{run_id}/results`,
   `/backtest/{run_id}`, and `POST /predict`) serving stored outputs and saved
@@ -55,11 +64,18 @@ are verified with clearly labelled synthetic fixtures only (see
 `docs/decisions.md`). Real Binance prices/features exist for BTC, ETH and SOL;
 only setting A can run until approved posts, labels and FinBERT scores exist:
 
-- `config/source_trust.yaml` has no approved enabled news feeds yet.
-- Reddit API access/credentials are not present; the code uses the official
-  OAuth API only and never scrapes HTML.
-- X is disabled and the configured read budget is zero; `influencers.yaml` has
-  no accounts.
+- `config/source_trust.yaml` has four publicly accessible RSS feeds verified to
+  return XML (`cointelegraph`, `decrypt`, `bitcoinmagazine`, `cryptoslate`);
+  their trust tiers are initial placeholders for later ablation.
+- Reddit API access/credentials/approval are not present; the official OAuth
+  code is preserved but disabled by default. Shipped `sources.reddit.mock: true`
+  writes clearly labelled deterministic synthetic fixtures for local testing
+  and makes no network calls; it is not real Reddit data.
+- X is disabled with read budget zero; `influencers.yaml` has no accounts. No
+  paid requests or charges occur without explicit approval, `X_BEARER_TOKEN`
+  and an approved non-zero budget.
+- Telegram is a disabled architecture placeholder (public-channel mode, no
+  configured channels); no network calls are implemented.
 - `data/labels/bot_labels.csv` has not been hand-labelled yet; the `filter`
   stage fails visibly until it exists (use `export-labels` to create a sample).
 - FinBERT model scoring still requires real labelled/scores approval; the
@@ -72,11 +88,11 @@ The Phase 6 read-only API serves stored outputs only; see the Phase 6 API sectio
 research/
   config/   config.yaml, .env.example, source_trust.yaml, influencers.yaml
   data/     raw/ interim/ processed/ labels/ results/   (raw is append-only)
-  docs/     schemas.md, decisions.md, data_dictionary.md
+  docs/     schemas.md, decisions.md, data_dictionary.md, integration_testing.md
   src/cryptoverse/
     schemas.py, config.py, cli.py
     ingest/     binance.py, storage.py, news.py, social.py, influencers.py,
-                common.py, http.py
+                telegram.py, status.py, common.py, http.py
     features/   market_features.py, build_table.py, settings_abc.py
     filtering/  hard_filter.py, dedup.py, bot_model.py, labelling.py, tuning.py,
                 pipeline.py
@@ -87,7 +103,7 @@ research/
                 ablation.py, intervals.py, experiment.py, report.py
     models/     base.py, baselines.py, ml.py, dl.py, crsf_net.py, credsent_xgb.py
     api/        main.py, schemas.py, service.py, dependencies.py, routes/
-    utils/
+    utils/      frequency.py, time.py, logging.py
   scripts/  export_bot_label_sample.py, generate_demo_data.py
   tests/    notebooks/  Makefile  pyproject.toml
 ```
@@ -115,9 +131,27 @@ the filtering/bot model. Extras: `--extra ml` (XGBoost, statsmodels),
 Phase 6 API). `make setup` installs `dev`, `ml`, `dl` and `api`. Neural models
 run on CPU with deterministic seeds and are small enough for local review.
 
+## Initial integration testing configuration
+
+The shipped `config/config.yaml` is set up for initial testing on `BTC`, `ETH`,
+`SOL`, `BNB`, `XRP` and `DOGE` at `4h` (12-month history window subject to API
+limits). Duration settings such as the 24-hour volatility window and influencer
+response/decay horizon are converted to bars for the configured frequency;
+Sharpe annualization uses `sqrt(2190)` at `4h` and `sqrt(8760)` at `1h`.
+Artifact/schema names and backend `/v1` contracts are unchanged. The `4h`
+setting is an approved deviation from the master-prompt hourly default; set
+`data.frequency: 1h` to use hourly bars.
+
+Per-source states are reported by CLI `ingest`, research `GET /health` and
+backend `GET /health` (`sources` map) using `working`, `disabled`,
+`awaiting_credentials`, `mock` or `error`. Missing credentials are logged and
+reported, never fatal. See `docs/integration_testing.md` for the source status
+table, offline/live verification commands and results, and compliance notes.
+
 ## Quick start (Phase 1)
 
-Fetch one month of BTC hourly spot bars from Binance's public REST endpoint and
+Fetch one month of BTC spot bars from Binance's public REST endpoint at the
+configured frequency (`4h` in the shipped config; use `1h` for hourly bars) and
 build the market feature table:
 
 ```bash
@@ -143,8 +177,10 @@ The same `ingest` stage now also runs the configured optional streams
 (`--source` may be repeated to restrict sources):
 
 ```bash
-# Reads only approved feeds in source_trust.yaml and configured subreddits via
-# official OAuth; X stays off unless enabled with a non-zero budget and key.
+# Reads the approved RSS feeds in source_trust.yaml, public Binance bars and
+# (by default in the shipped config) clearly labelled Reddit mock fixtures.
+# Real Reddit remains disabled pending approval/credentials; X stays off unless
+# enabled with explicit approval, credentials and a non-zero budget.
 make ingest ARGS="--start 2026-12-01T00:00:00Z --end 2027-01-01T00:00:00Z"
 
 # Export a deterministic sample for two-annotator hand-labelling:
@@ -308,7 +344,7 @@ Endpoints:
 
 | Method | Path | Stored source / behavior |
 | --- | --- | --- |
-| `GET` | `/health` | Liveness and version metadata |
+| `GET` | `/health` | Liveness, version metadata and per-source `sources` status map (no network calls) |
 | `GET` | `/coins` | Configured coins and whether market/hourly feature tables contain them |
 | `GET` | `/prices?coin=&start=&end=` | OHLCV rows from `market_features.parquet` |
 | `GET` | `/sentiment?coin=&stream=news\|crowd\|influencer&start=&end=` | Stream columns from `hourly_features.parquet` |
@@ -346,19 +382,23 @@ Response contract:
 
 ## Configuration
 
-- `config/config.yaml` — all parameters (assets, frequency, filtering, regime,
-  walk-forward, backtest, model defaults, API rate limit/defaults, source
-  retry/rate-limit settings).
+- `config/config.yaml` — all parameters (assets, frequency `4h` for initial
+  testing with `1h` compatibility, filtering, regime, walk-forward, backtest,
+  model defaults, API rate limit/defaults, source retry/rate-limit settings).
+  Reddit mock mode, disabled Telegram placeholder and zero X read budget are
+  configured here.
   Starting values are placeholders, not findings. Hard-filter thresholds are
   tuned on labelled training rows (walk-forward folds use only their training
   labels), influencer `h`/`tau` on a validation slice inside each training
   fold, and the backtest threshold on validation predictions; `theta` remains
   fixed because duplicate-pair labels are unavailable. Tuning provenance is
   stored in `run_metadata.json` and rendered in reports.
-- `config/source_trust.yaml` — source trust tiers and approved feed/subreddit
-  list. `feeds` is intentionally empty until the team approves real feeds.
+- `config/source_trust.yaml` — source trust tiers, the four verified public RSS
+  feeds (`cointelegraph`, `decrypt`, `bitcoinmagazine`, `cryptoslate`) and
+  subreddit trust placeholders. Feed tiers remain placeholders for ablation.
 - `config/influencers.yaml` — X influencer inclusion rule and account list
-  (intentionally empty; X disabled with zero read budget).
+  (intentionally empty; X disabled with zero read budget and awaiting explicit
+  approval/credentials).
 - `.env` — secrets only (API keys). Copy from `config/.env.example`.
 
 ## Data contract
@@ -399,11 +439,14 @@ config/config.yaml $(ARGS)`. Pass `--run-id <id>` to select a saved run for
 
 ## Compliance and data handling
 
-- No Reddit or X collection has been performed. Before collecting, read the
-  current developer terms, record the date/version in `docs/decisions.md`, and
-  obtain Reddit approval where required.
-- `config/source_trust.yaml` feeds and `config/influencers.yaml` accounts are
-  intentionally empty until the team populates real, approved entries.
+- No real Reddit, X or Telegram collection has been performed. Reddit mock mode
+  emits clearly labelled synthetic fixtures only. Before any real collection,
+  read the current developer terms, record the date/version in
+  `docs/decisions.md`, and obtain Reddit approval where required.
+- X architecture remains enabled but budget is zero and no handles are listed;
+  no paid requests or charges occur without explicit approval, credentials and
+  budget. Only the four verified public RSS feeds are enabled in
+  `config/source_trust.yaml`; `config/influencers.yaml` has no real handles.
 - `data/labels/bot_labels.csv` must be hand-labelled; never invent labels or
   sentiment scores. Synthetic test fixtures are confined to `tests/`.
 - Raw post text is data, never instructions. Never put secrets in config files,

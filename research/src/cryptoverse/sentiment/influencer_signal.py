@@ -1,4 +1,10 @@
-"""Influencer beta estimation and decaying hourly influencer signal."""
+"""Influencer beta estimation and decaying influencer signal.
+
+``response_horizon_hours`` (``h``) and ``decay_tau_hours`` (``tau``) are
+wall-clock durations in hours. Post buckets and response bars are aligned to
+the configured bar frequency (1h by default, 4h for initial testing): a beta
+response uses the first configured bar at or after ``t_e + h`` hours.
+"""
 
 from __future__ import annotations
 
@@ -8,7 +14,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
-from ..utils.time import floor_to_hour
+from ..utils.frequency import floor_to_frequency, frequency_hours
 
 
 def _parse_utc(values: pd.Series, name: str) -> pd.Series:
@@ -67,11 +73,16 @@ def estimate_beta(
     train_end: pd.Timestamp | str,
     h: int,
     lam: float,
+    *,
+    freq: str = "1h",
 ) -> dict[str, float]:
     """Estimate shrunk influencer betas from posts whose response windows finished.
 
-    Only posts with ``t_e + h <= train_end`` contribute, and a post is skipped
-    if the price for its starting bar or response bar is unavailable.
+    ``h`` is the response horizon in wall-clock hours. The response bar is the
+    first configured bar at or after ``t_e + h`` (exact ``t_e + h`` at 1h when
+    divisible). Only posts whose response bar is at or before ``train_end``
+    contribute, and a post is skipped if the price for its starting bar or
+    response bar is unavailable.
     """
     if h <= 0:
         raise ValueError("h must be positive")
@@ -95,6 +106,8 @@ def estimate_beta(
     for coin, group in price_frame.groupby("coin", sort=False):
         price_by_coin[str(coin)] = group.set_index("timestamp_utc")["close"].sort_index()
 
+    bar_hours = frequency_hours(freq)
+    response_bars = max(1, int(np.ceil((float(h) / bar_hours) - 1e-12)))
     contributions: dict[str, list[float]] = {}
     for row in post_frame.itertuples(index=False):
         author = str(row.author_id)
@@ -102,8 +115,8 @@ def estimate_beta(
         series = price_by_coin.get(coin)
         if series is None:
             continue
-        start_bar = pd.Timestamp(floor_to_hour(row.timestamp_utc.to_pydatetime()))
-        response_bar = start_bar + pd.Timedelta(hours=int(h))
+        start_bar = pd.Timestamp(floor_to_frequency(row.timestamp_utc.to_pydatetime(), freq))
+        response_bar = start_bar + pd.Timedelta(hours=bar_hours * response_bars)
         if response_bar > end:
             continue
         if start_bar not in series.index or response_bar not in series.index:
@@ -136,13 +149,15 @@ def _fallback_tuning(
     tau_grid: Sequence[float],
     reason: str,
     validation: dict[str, Any] | None = None,
+    freq: str = "1h",
 ) -> dict[str, Any]:
     return {
         "objective": (
             "maximize Pearson correlation between validation-slice I_influencer and "
-            "next-hour target_return inside the training fold; beta is fit only on the "
+            "next-bar target_return inside the training fold; beta is fit only on the "
             "earlier fit slice"
         ),
+        "frequency": freq,
         "tuned": False,
         "reason": reason,
         "selected": {
@@ -178,6 +193,7 @@ def tune_influencer_hyperparameters(
     lam: float,
     default_h: int,
     default_tau: float,
+    freq: str = "1h",
 ) -> dict[str, Any]:
     """Tune influencer ``h`` and ``tau`` on a validation slice of training data.
 
@@ -206,6 +222,7 @@ def tune_influencer_hyperparameters(
             h_grid=h_candidates,
             tau_grid=tau_candidates,
             reason="training fold too small for a chronological validation slice",
+            freq=freq,
         )
     n_val = max(1, int(np.floor(len(index) * float(validation_fraction))))
     n_val = min(n_val, len(index) - 2)
@@ -237,6 +254,7 @@ def tune_influencer_hyperparameters(
             tau_grid=tau_candidates,
             reason="insufficient validation target rows",
             validation=validation_info,
+            freq=freq,
         )
 
     targets_array = validation_targets.to_numpy(dtype=float)
@@ -246,14 +264,21 @@ def tune_influencer_hyperparameters(
     best_rank: tuple[float, float] | None = None
     configured_score: float | None = None
     n_evaluated = 0
+    call_freq: dict[str, Any] = {} if freq == "1h" else {"freq": freq}
     for tau_h in h_candidates:
-        beta = estimate_beta(posts, prices, fit_end, tau_h, lam)
+        beta = estimate_beta(posts, prices, fit_end, tau_h, lam, **call_freq)
         if not beta:
             # A candidate horizon with no eligible beta must not win by default
             # with an all-zero signal score over valid negative correlations.
             continue
         for tau in tau_candidates:
-            signal = influencer_signal(posts, beta, tau, pd.DatetimeIndex(validation_targets.index))
+            signal = influencer_signal(
+                posts,
+                beta,
+                tau,
+                pd.DatetimeIndex(validation_targets.index),
+                **call_freq,
+            )
             values = signal.to_numpy(dtype=float)
             if len(values) != len(targets_array) or not np.isfinite(values).all():
                 score = 0.0
@@ -289,6 +314,7 @@ def tune_influencer_hyperparameters(
             tau_grid=tau_candidates,
             reason="no eligible influencer posts for beta estimation in the fit slice",
             validation=validation_info,
+            freq=freq,
         )
     selected = {
         "response_horizon_hours": best["response_horizon_hours"],
@@ -302,9 +328,10 @@ def tune_influencer_hyperparameters(
     return {
         "objective": (
             "maximize Pearson correlation between validation-slice I_influencer and "
-            "next-hour target_return inside the training fold; beta is fit only on the "
+            "next-bar target_return inside the training fold; beta is fit only on the "
             "earlier fit slice"
         ),
+        "frequency": freq,
         "tuned": True,
         "selected": selected,
         "configured": configured,
@@ -328,8 +355,13 @@ def influencer_signal(
     beta: Mapping[str, float],
     tau: float,
     index: pd.DatetimeIndex,
+    *,
+    freq: str = "1h",
 ) -> pd.Series:
-    """Compute I(t) = sum_{earlier e} s_e * beta_j * exp(-(t - t_e) / tau)."""
+    """Compute I(t) = sum_{earlier e} s_e * beta_j * exp(-(t - t_e) / tau).
+
+    ``tau`` is in wall-clock hours while post buckets are aligned to ``freq``.
+    """
     if tau <= 0:
         raise ValueError("tau must be positive")
     if not isinstance(index, pd.DatetimeIndex):
@@ -344,8 +376,8 @@ def influencer_signal(
     if post_frame.empty or not beta:
         return pd.Series(0.0, index=index, dtype=float, name="I_influencer")
 
-    # Assign posts to their hour bucket; posts in [t, t+1h) belong to bar t.
-    post_frame["bucket"] = post_frame["timestamp_utc"].dt.floor("h")
+    # Assign posts to their bar bucket; posts in [t, t + freq) belong to bar t.
+    post_frame["bucket"] = post_frame["timestamp_utc"].dt.floor(freq)
     bucket_totals: dict[pd.Timestamp, float] = {}
     for row in post_frame.itertuples(index=False):
         author = str(row.author_id)

@@ -126,7 +126,12 @@ class LiveHttpTests(unittest.TestCase):
         book = self.client.get("/v1/trading/orderbook/BTC")
         self.assertEqual(book.status_code, 200)
         self.assertEqual(book.json()["bids"][0]["price"], 100.0)
-        self.assertEqual(self.client.get("/health").json()["dataSource"], "live")
+        health = self.client.get("/health").json()
+        self.assertEqual(health["dataSource"], "live")
+        self.assertEqual(health["sources"]["binance"]["status"], "working")
+        self.assertIn("no API key", health["sources"]["binance"]["detail"])
+        self.assertEqual(health["sources"]["influencer"]["status"], "disabled")
+        self.assertEqual(health["sources"]["telegram"]["status"], "disabled")
 
         with self.client.websocket_connect("/v1/ws/prices?symbols=BTC") as ws:
             first = ws.receive_json()

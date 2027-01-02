@@ -52,6 +52,131 @@ class RedditIngestSummary:
     written: int
     skipped: int
     error: str | None = None
+    mock: bool = False
+
+
+def mock_reddit_posts(
+    config: AppConfig,
+    start_utc: datetime,
+    end_utc: datetime,
+    *,
+    collected_at: datetime,
+) -> list[RawPost]:
+    """Generate deterministic, clearly labelled synthetic Reddit fixtures.
+
+    These records exist only to exercise the local pipeline without approved
+    Reddit access. They use ``platform='reddit_mock'`` and ``post_id`` and text
+    prefixes marking them as synthetic; no network or credentials are used.
+    """
+    if end_utc <= start_utc:
+        raise ValueError("end must be after start")
+    subreddits = list(config.sources.reddit.subreddits) or ["CryptoCurrency"]
+    duration = end_utc - start_utc
+    duration_days = duration.total_seconds() / 86400.0
+    sample_count = min(30, max(1, int(duration_days) + (1 if duration_days % 1 else 0)))
+    step = duration / sample_count
+    posts: list[RawPost] = []
+    coin_names = {
+        "BTC": "Bitcoin (BTC)",
+        "ETH": "Ethereum (ETH)",
+        "SOL": "Solana (SOL)",
+        "BNB": "BNB",
+        "XRP": "XRP",
+        "DOGE": "Dogecoin (DOGE)",
+    }
+    for subreddit in subreddits:
+        for coin in config.data.coins:
+            label = coin_names.get(coin, coin)
+            for row_index in range(sample_count):
+                timestamp = start_utc + step * row_index + step / 2
+                if timestamp >= end_utc:
+                    timestamp = end_utc - timedelta(seconds=1)
+                author = f"mock_{str(subreddit).lower()}_{str(coin).lower()}"
+                token = f"{subreddit}:{coin}:{row_index}"
+                engagement_likes = 5 + (row_index % 5)
+                replies = 1 + (row_index % 3)
+                posts.append(
+                    RawPost(
+                        post_id=f"mock-reddit:{token}",
+                        timestamp_utc=timestamp,
+                        source_type="crowd",
+                        platform="reddit_mock",
+                        coin=coin,
+                        text=(
+                            f"[SYNTHETIC MOCK REDDIT - NOT REAL DATA] Deterministic test "
+                            f"discussion about {label} generated without network access."
+                        ),
+                        author_id=author,
+                        account_created_utc=timestamp - timedelta(days=365),
+                        followers=None,
+                        karma=1000,
+                        subreddit=str(subreddit),
+                        engagement={
+                            "likes": engagement_likes,
+                            "reposts": 0,
+                            "replies": replies,
+                        },
+                        engagement_collected_at_utc=min(
+                            timestamp + timedelta(minutes=5),
+                            collected_at,
+                        ),
+                        lang="en",
+                        url_or_id=f"mock://reddit/r/{subreddit}/mock/{coin.lower()}/{row_index}",
+                        collected_at_utc=collected_at,
+                    )
+                )
+    return posts
+
+
+def _ingest_reddit_mock(
+    config: AppConfig,
+    *,
+    start_utc: datetime,
+    end_utc: datetime,
+    base_dir: Path,
+    run_id: str | None,
+    collected_at: datetime | None,
+) -> list[RedditIngestSummary]:
+    logger = get_logger("cryptoverse.ingest.reddit", run_id=run_id or new_run_id("reddit-mock"))
+    logger.warning(
+        "Reddit mock mode active: generating deterministic synthetic fixtures; "
+        "no network calls, no OAuth credentials, NOT real Reddit data"
+    )
+    subreddits = list(config.sources.reddit.subreddits) or ["CryptoCurrency"]
+    collected = collected_at or end_utc
+    raw_dir = base_dir / config.data.raw_dir
+    summaries: list[RedditIngestSummary] = []
+    for subreddit in subreddits:
+        sub_config = config.model_copy(
+            update={
+                "sources": config.sources.model_copy(
+                    update={
+                        "reddit": config.sources.reddit.model_copy(
+                            update={"subreddits": [subreddit]}
+                        )
+                    }
+                )
+            }
+        )
+        posts = mock_reddit_posts(sub_config, start_utc, end_utc, collected_at=collected)
+        result = append_raw_posts(raw_dir, posts)
+        summaries.append(
+            RedditIngestSummary(
+                subreddit=subreddit,
+                fetched=len(posts),
+                written=result.written,
+                skipped=result.skipped,
+                mock=True,
+            )
+        )
+        logger.info(
+            "reddit mock r/%s: fetched=%d written=%d skipped=%d (synthetic fixtures)",
+            subreddit,
+            len(posts),
+            result.written,
+            result.skipped,
+        )
+    return summaries
 
 
 def default_reddit_transport(
@@ -398,6 +523,15 @@ def ingest_reddit(
         raise ValueError("start and end must be timezone-aware UTC")
     if end_utc <= start_utc:
         raise ValueError("end must be after start")
+    if config.sources.reddit.mock:
+        return _ingest_reddit_mock(
+            config,
+            start_utc=start_utc,
+            end_utc=end_utc,
+            base_dir=base_dir,
+            run_id=run_id,
+            collected_at=collected_at,
+        )
     if not config.sources.reddit.enabled:
         return []
 
