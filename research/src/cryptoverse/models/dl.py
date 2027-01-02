@@ -180,12 +180,14 @@ def fit_predict_neural(
     X_test: np.ndarray | pd.DataFrame,
     cfg: DLConfig,
     seed: int,
+    *,
+    X_calibration: np.ndarray | pd.DataFrame | None = None,
 ) -> Forecast:
     """Train a neural model with Huber+BCE, early stopping and return predictions.
 
     Input scaling and return-target scaling are fit only on the fit slice;
-    validation is used only for early stopping, and test features never enter
-    fitting or scaling.
+    validation is used only for early stopping, and test/calibration features
+    never enter fitting or scaling.
     """
     if model_name not in NEURAL_MODELS:
         raise ValueError(f"unsupported neural model: {model_name}")
@@ -200,8 +202,19 @@ def fit_predict_neural(
     X_fit_raw = _as_sequence_array(X_fit, "X_fit")
     X_val_raw = _as_sequence_array(X_val, "X_val")
     X_test_raw = _as_sequence_array(X_test, "X_test")
-    if X_fit_raw.shape[1:] != X_val_raw.shape[1:] or X_fit_raw.shape[1:] != X_test_raw.shape[1:]:
-        raise ValueError("X_fit, X_val and X_test must share sequence length and feature count")
+    X_cal_raw = (
+        _as_sequence_array(X_calibration, "X_calibration")
+        if X_calibration is not None
+        else None
+    )
+    if (
+        X_fit_raw.shape[1:] != X_val_raw.shape[1:]
+        or X_fit_raw.shape[1:] != X_test_raw.shape[1:]
+        or (X_cal_raw is not None and X_fit_raw.shape[1:] != X_cal_raw.shape[1:])
+    ):
+        raise ValueError(
+            "X_fit, X_val, X_test and X_calibration must share sequence length and feature count"
+        )
     ret_fit = _as_vector(y_return_fit, "y_return_fit")
     ret_val = _as_vector(y_return_val, "y_return_val")
     dir_fit = _as_vector(y_direction_fit, "y_direction_fit")
@@ -221,6 +234,11 @@ def fit_predict_neural(
     X_val_scaled = feature_scaler.transform(X_val_raw.reshape(-1, n_features)).reshape(X_val_raw.shape)
     X_test_scaled = feature_scaler.transform(X_test_raw.reshape(-1, n_features)).reshape(
         X_test_raw.shape
+    )
+    X_cal_scaled = (
+        feature_scaler.transform(X_cal_raw.reshape(-1, n_features)).reshape(X_cal_raw.shape)
+        if X_cal_raw is not None
+        else None
     )
     target_mean = float(np.mean(ret_fit))
     target_std = float(np.std(ret_fit))
@@ -297,9 +315,16 @@ def fit_predict_neural(
 
     y_hat, p_up = _predict(X_test_scaled)
     _, validation_p_up = _predict(X_val_scaled)
+    calibration_y_hat = (
+        _predict(X_cal_scaled)[0] if X_cal_scaled is not None else None
+    )
     p_up = np.clip(p_up, 0.0, 1.0)
     validation_p_up = np.clip(validation_p_up, 0.0, 1.0)
-    if not np.isfinite(y_hat).all() or not np.isfinite(p_up).all():
+    if (
+        not np.isfinite(y_hat).all()
+        or not np.isfinite(p_up).all()
+        or (calibration_y_hat is not None and not np.isfinite(calibration_y_hat).all())
+    ):
         raise RuntimeError(f"{model_name} produced non-finite predictions")
     details: dict[str, Any] = {
         "epochs_run": int(epochs_run),
@@ -319,9 +344,12 @@ def fit_predict_neural(
         "transformer_heads": int(cfg.transformer_heads),
         "loss": "huber_return_standardized_plus_bce_direction",
     }
+    if calibration_y_hat is not None:
+        details["n_calibration"] = int(len(calibration_y_hat))
     return Forecast(
         y_hat_return=y_hat,
         p_up=p_up,
         details=details,
         validation_p_up=validation_p_up,
+        calibration_y_hat_return=calibration_y_hat,
     )

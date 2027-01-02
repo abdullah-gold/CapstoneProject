@@ -163,6 +163,8 @@ def test_end_to_end_phase5_cli_report_and_ablations(tmp_path: Path) -> None:
     ):
         assert (run_dir / filename).exists(), filename
     metadata = json.loads((run_dir / "run_metadata.json").read_text(encoding="utf-8"))
+    assert metadata["intervals"]["enabled"] is False
+    assert not (run_dir / "interval_predictions.parquet").exists()
     assert metadata["ablations"]["skipped"] == []
     assert {item["model"] for item in metadata["ablations"]["results"]} == {
         "credsent_xgb_ablation_no_confidence"
@@ -328,7 +330,7 @@ def test_backtest_threshold_tuning_ignores_test_targets(tmp_path: Path) -> None:
     runner = ExperimentRunner(config, tmp_path, run_id="leak-check")
     folds = runner._prepare_coin_folds("BTC", ["A"], need_sentiment=False, seed=3)
     fold = folds[0]
-    _, first_details, _, _, _ = runner._predict_fold("xgboost", "A", 3, fold)
+    _, first_details, _, _, _, _ = runner._predict_fold("xgboost", "A", 3, fold)
     poisoned = fold.__class__(
         fold=fold.fold,
         train=fold.train,
@@ -337,7 +339,7 @@ def test_backtest_threshold_tuning_ignores_test_targets(tmp_path: Path) -> None:
         context=fold.context,
         bot_stats=fold.bot_stats,
     )
-    _, second_details, _, _, _ = runner._predict_fold("xgboost", "A", 3, poisoned)
+    _, second_details, _, _, _, _ = runner._predict_fold("xgboost", "A", 3, poisoned)
     assert first_details["threshold"] == second_details["threshold"]
     assert first_details["threshold"] in config.backtest.threshold_grid
 
@@ -379,6 +381,7 @@ def test_end_to_end_neural_models_and_report(tmp_path: Path) -> None:
             "neural-e2e",
             "--seed",
             "11",
+            "--intervals",
         ]
     )
     assert rc == 0
@@ -390,9 +393,14 @@ def test_end_to_end_neural_models_and_report(tmp_path: Path) -> None:
         assert set(model_rows["seed"]) == {11, 12}
         assert np.isfinite(model_rows["y_hat_return"]).all()
         assert ((model_rows["p_up"] >= 0) & (model_rows["p_up"] <= 1)).all()
+    intervals = pd.read_parquet(run_dir / "interval_predictions.parquet")
+    assert set(intervals["model"]) == {"lstm", "gru", "transformer"}
+    assert len(intervals) == len(predictions)
+    assert np.isfinite(intervals["interval_width"]).all()
     assert cli_main(["report", "--config", str(config_path), "--run-id", "neural-e2e"]) == 0
     report = (run_dir / "report.md").read_text(encoding="utf-8")
     assert "mean ± std over seeds" in report
+    assert "Prediction intervals (split conformal)" in report
 
 
 def test_dl_config_requires_d_model_divisible_by_heads() -> None:

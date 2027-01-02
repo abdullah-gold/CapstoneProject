@@ -32,8 +32,9 @@ results only.
   on validation inside each training fold, Diebold-Mariano tests with HLN
   small-sample correction and Holm adjustment, six CredSent-XGB ablations with
   bot-filter precision/recall and removed shares, exact TreeSHAP values and
-  feature importance, and `report` generation (`report.md`, `report.json` and
-  summary tables).
+  feature importance, optional split-conformal prediction intervals with
+  coverage/width summaries, and `report` generation (`report.md`,
+  `report.json` and summary tables).
 - **Phase 3:** hourly news/crowd stream features (`S`, `dS`, `D`, `A`,
   `S_plain`, `missing`), causal influencer beta estimation and decaying
   signal, training-window regime cut-offs, hourly feature table with schema
@@ -81,7 +82,7 @@ research/
                 influencer_signal.py
     regime/     regime.py
     evaluation/ walk_forward.py, metrics.py, backtest.py, dm_test.py,
-                ablation.py, experiment.py, report.py
+                ablation.py, intervals.py, experiment.py, report.py
     models/     base.py, baselines.py, ml.py, dl.py, credsent_xgb.py
     api/        main.py, schemas.py, service.py, dependencies.py, routes/
     utils/
@@ -241,6 +242,31 @@ Diebold-Mariano (HLN-corrected, Holm-adjusted), backtest, feature-importance,
 ablation and bot-filter summary tables. Synthetic demo reports carry a
 prominent synthetic warning; never cite them as research evidence. See
 `docs/decisions.md` for exact definitions and output schemas.
+
+### Optional conformal prediction intervals
+
+Pass `--intervals` (or set `intervals.enabled: true`) to add split-conformal
+prediction intervals for every supported model. The method is off by default:
+without the flag, existing predictions, reports and metadata are unchanged.
+Each walk-forward training fold reserves a chronological
+`intervals.calibration_fraction` slice (default `0.15`) that is separate from
+model fitting and from the validation slice used for early stopping/threshold
+tuning. Calibration residuals are absolute errors of that fold's model on the
+calibration slice only; test targets never enter interval bounds.
+
+```bash
+make train ARGS="--coin ETH --coin SOL --models naive,arima,xgboost,svr,lstm,gru,transformer --settings A --run-id phase5-eth-sol-intervals --intervals"
+make report ARGS="--run-id phase5-eth-sol-intervals"
+```
+
+With intervals enabled, the run directory also gets
+`interval_predictions.parquet` (per-row lower/upper return bounds, width and
+covered flag at `intervals.coverage`, default `0.90`), `interval_metrics.parquet`
+(overall and per-regime coverage/width per seed) and, after `eval`/`report`,
+`interval_aggregate.csv`/`.parquet` (seed mean/std). `report.md`/`report.json`
+include the interval section and artifact list, and `run_metadata.json` records
+interval config, method and calibration sizes. Coverage on real data is a
+pipeline diagnostic, not a claimed research result.
 
 ## Phase 6 read-only API
 

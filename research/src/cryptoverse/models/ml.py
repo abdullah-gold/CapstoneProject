@@ -114,6 +114,8 @@ def fit_predict_xgboost(
     X_test: pd.DataFrame | np.ndarray,
     cfg: XGBoostConfig,
     seed: int,
+    *,
+    X_calibration: pd.DataFrame | np.ndarray | None = None,
 ) -> Forecast:
     """Fit XGBoost regressor and classifier with early stopping on validation."""
     try:
@@ -130,10 +132,15 @@ def fit_predict_xgboost(
     X_fit_arr = raw_fit
     X_val_arr = _as_2d_float(X_val, "X_val")
     X_test_arr = _as_2d_float(X_test, "X_test")
+    X_cal_arr = _as_2d_float(X_calibration, "X_calibration") if X_calibration is not None else None
     if len(feature_names) != X_fit_arr.shape[1]:
         raise ValueError("feature names do not match X_fit columns")
-    if X_fit_arr.shape[1] != X_val_arr.shape[1] or X_fit_arr.shape[1] != X_test_arr.shape[1]:
-        raise ValueError("X_fit, X_val and X_test must have the same number of columns")
+    if (
+        X_fit_arr.shape[1] != X_val_arr.shape[1]
+        or X_fit_arr.shape[1] != X_test_arr.shape[1]
+        or (X_cal_arr is not None and X_fit_arr.shape[1] != X_cal_arr.shape[1])
+    ):
+        raise ValueError("X_fit, X_val, X_test and X_calibration must have the same number of columns")
     ret_fit = _as_1d_float(y_return_fit, "y_return_fit")
     ret_val = _as_1d_float(y_return_val, "y_return_val")
     dir_fit = _as_1d_float(y_direction_fit, "y_direction_fit")
@@ -170,6 +177,11 @@ def fit_predict_xgboost(
         verbose=False,
     )
     y_hat = np.asarray(regressor.predict(X_test_arr), dtype=float)
+    calibration_y_hat = (
+        np.asarray(regressor.predict(X_cal_arr), dtype=float)
+        if X_cal_arr is not None
+        else None
+    )
 
     classifier = None
     base_rate: float | None = None
@@ -195,7 +207,11 @@ def fit_predict_xgboost(
 
     p_up = np.clip(p_up, 0.0, 1.0)
     validation_p_up = np.clip(validation_p_up, 0.0, 1.0)
-    if not np.isfinite(y_hat).all() or not np.isfinite(p_up).all():
+    if (
+        not np.isfinite(y_hat).all()
+        or not np.isfinite(p_up).all()
+        or (calibration_y_hat is not None and not np.isfinite(calibration_y_hat).all())
+    ):
         raise RuntimeError("XGBoost produced non-finite predictions")
     shap_matrix = tree_shap_matrix(xgb, regressor.get_booster(), X_test_arr, feature_names)
     details: dict[str, Any] = {
@@ -207,11 +223,14 @@ def fit_predict_xgboost(
     }
     if classifier is not None:
         details["best_iteration_classifier"] = int(getattr(classifier, "best_iteration", 0) or 0)
+    if calibration_y_hat is not None:
+        details["n_calibration"] = int(len(calibration_y_hat))
     return Forecast(
         y_hat_return=y_hat,
         p_up=p_up,
         details=details,
         validation_p_up=validation_p_up,
+        calibration_y_hat_return=calibration_y_hat,
         feature_names=feature_names,
         shap_values=shap_matrix,
         model_artifact={
@@ -300,23 +319,42 @@ def fit_svr_model(
     )
 
 
-def predict_svr(fit: SVRFit, X_test: pd.DataFrame | np.ndarray) -> Forecast:
+def predict_svr(
+    fit: SVRFit,
+    X_test: pd.DataFrame | np.ndarray,
+    *,
+    X_calibration: pd.DataFrame | np.ndarray | None = None,
+) -> Forecast:
     """Predict next-bar return with a fitted SVR; p_up is the forecast sign."""
     X_test_arr = _as_2d_float(X_test, "X_test")
+    X_cal_arr = _as_2d_float(X_calibration, "X_calibration") if X_calibration is not None else None
     expected = getattr(fit.pipeline.named_steps["scaler"], "n_features_in_", None)
     if expected is not None and X_test_arr.shape[1] != int(expected):
         raise ValueError("SVR test features have a different column count than training")
+    if expected is not None and X_cal_arr is not None and X_cal_arr.shape[1] != int(expected):
+        raise ValueError("SVR calibration features have a different column count than training")
     y_hat = np.asarray(fit.pipeline.predict(X_test_arr), dtype=float)
-    if not np.isfinite(y_hat).all():
+    calibration_y_hat = (
+        np.asarray(fit.pipeline.predict(X_cal_arr), dtype=float)
+        if X_cal_arr is not None
+        else None
+    )
+    if not np.isfinite(y_hat).all() or (
+        calibration_y_hat is not None and not np.isfinite(calibration_y_hat).all()
+    ):
         raise RuntimeError("SVR produced non-finite predictions")
     p_up = (y_hat > 0.0).astype(float)
+    details = {
+        "params": fit.params,
+        "validation_rmse": float(fit.validation_rmse),
+        "n_train": int(fit.n_train),
+    }
+    if calibration_y_hat is not None:
+        details["n_calibration"] = int(len(calibration_y_hat))
     return Forecast(
         y_hat_return=y_hat,
         p_up=p_up,
-        details={
-            "params": fit.params,
-            "validation_rmse": float(fit.validation_rmse),
-            "n_train": int(fit.n_train),
-        },
+        details=details,
         validation_p_up=fit.validation_p_up,
+        calibration_y_hat_return=calibration_y_hat,
     )

@@ -219,6 +219,14 @@ class ApiConfig(ConfigModel):
     default_setting: Literal["A", "B", "C"] = "A"
 
 
+class IntervalsConfig(ConfigModel):
+    """Optional split-conformal prediction intervals."""
+
+    enabled: bool = False
+    coverage: float = Field(default=0.90, gt=0, lt=1)
+    calibration_fraction: float = Field(default=0.15, gt=0, lt=0.5)
+
+
 class AppConfig(ConfigModel):
     project: ProjectConfig
     trust_file: str
@@ -233,6 +241,7 @@ class AppConfig(ConfigModel):
     walk_forward: WalkForwardConfig
     backtest: BacktestConfig
     models: ModelsConfig
+    intervals: IntervalsConfig = Field(default_factory=IntervalsConfig)
     api: ApiConfig = Field(default_factory=ApiConfig)
 
 

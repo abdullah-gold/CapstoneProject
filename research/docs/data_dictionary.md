@@ -125,6 +125,12 @@ subreddit value with fallback to `crowd.default`, influencer by
 - `directional_accuracy`: share of rows where `(y_hat > 0)` equals
   `(y_true > 0)`.
 - Regime segments use the feature-table `regime` label for each test bar.
+- Conformal interval: symmetric bounds `y_hat ± q`, where `q` is the
+  split-conformal quantile of absolute calibration residuals `|y_true - y_hat|`
+  on a chronological calibration slice inside the same training fold (separate
+  from model fit/validation). Rank is `ceil((n_cal + 1) * target_coverage)`,
+  clamped to the largest residual; `covered` is whether the test target falls
+  in `[lower, upper]`. `interval_width = upper - lower`.
 - `net return per bar`: `position(t - 1) * r(t) - cost * abs(position(t) - position(t - 1))`.
 - Costs: fee `0.001` per trade, default slippage `0.0005`; sensitivity grid
   `[0, 0.0005, 0.001, 0.002]`.

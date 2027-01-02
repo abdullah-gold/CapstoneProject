@@ -29,6 +29,7 @@ def fit_predict_credsent_xgb(
     seed: int,
     *,
     setting: str = "C",
+    X_calibration: pd.DataFrame | np.ndarray | None = None,
 ) -> Forecast:
     """Fit CredSent-XGB; raises if called outside feature setting C."""
     if setting != "C":
@@ -43,6 +44,7 @@ def fit_predict_credsent_xgb(
         X_test,
         cfg,
         seed,
+        X_calibration=X_calibration,
     )
 
 

@@ -18,6 +18,13 @@ from .experiment import (
     METADATA_FILENAME,
     aggregate_metrics,
 )
+from .intervals import (
+    INTERVAL_AGGREGATE_CSV_FILENAME,
+    INTERVAL_AGGREGATE_FILENAME,
+    INTERVAL_METRICS_FILENAME,
+    INTERVAL_PREDICTIONS_FILENAME,
+    aggregate_interval_metrics,
+)
 
 DM_FILENAME = "diebold_mariano.parquet"
 REPORT_FILENAME = "report.md"
@@ -222,6 +229,15 @@ def run_report(run_dir: Path) -> Path:
     aggregate.to_parquet(run_dir / "aggregate_metrics.parquet", index=False)
     aggregate.to_csv(run_dir / "aggregate_metrics.csv", index=False)
 
+    interval_summary = pd.DataFrame()
+    interval_metrics_path = run_dir / INTERVAL_METRICS_FILENAME
+    if interval_metrics_path.exists():
+        interval_metric_frame = pd.read_parquet(interval_metrics_path)
+        if not interval_metric_frame.empty:
+            interval_summary = aggregate_interval_metrics(interval_metric_frame)
+            interval_summary.to_parquet(run_dir / INTERVAL_AGGREGATE_FILENAME, index=False)
+            interval_summary.to_csv(run_dir / INTERVAL_AGGREGATE_CSV_FILENAME, index=False)
+
     predictions_path = run_dir / "predictions.parquet"
     dm = (
         compute_diebold_mariano(pd.read_parquet(predictions_path))
@@ -341,6 +357,38 @@ def run_report(run_dir: Path) -> Path:
     for regime in ("bull", "bear", "high-vol"):
         regime_table = _metric_table(aggregate, regime)
         lines.extend([f"### Regime: {regime}", "", _markdown_table(regime_table), ""])
+    if not interval_summary.empty:
+        interval_target = metadata.get("intervals", {}).get(
+            "target_coverage",
+            config_snapshot.get("intervals", {}).get("coverage"),
+        )
+        interval_display = pd.DataFrame(
+            {
+                "coin": interval_summary["coin"].to_numpy(),
+                "setting": interval_summary["setting"].to_numpy(),
+                "model": interval_summary["model"].to_numpy(),
+                "segment": interval_summary["segment"].to_numpy(),
+                "seeds": interval_summary["n_seeds"].to_numpy(),
+                "n": _mean_std_column(interval_summary, "n").to_numpy(),
+                "Coverage": _mean_std_column(interval_summary, "coverage", 4).to_numpy(),
+                "Mean width": _mean_std_column(interval_summary, "mean_width", 6).to_numpy(),
+            }
+        )
+        lines.extend(
+            [
+                "## Prediction intervals (split conformal)",
+                "",
+                f"Target coverage: `{_fmt(interval_target, 2)}`. Empirical coverage and mean "
+                "interval width across seeds (overall and per regime); calibration and tuning "
+                "use separate temporal slices inside each training fold.",
+                "",
+                _markdown_table(interval_display),
+                "",
+                "Full tables: `interval_predictions.parquet`, `interval_metrics.parquet`, "
+                "`interval_aggregate.csv`.",
+                "",
+            ]
+        )
     if not backtest_summary.empty:
         default_rows = backtest_summary[
             np.isclose(backtest_summary["slippage"].astype(float), default_slippage)
@@ -503,9 +551,14 @@ def run_report(run_dir: Path) -> Path:
             "- `shap_values.parquet` (exact TreeSHAP values per test row for XGBoost models)",
             "- `ablation_metrics.parquet`, `ablation_aggregate.csv` (when `--ablations` ran)",
             "- `bot_filter_summary.csv` (when B/C sentiment inputs were available)",
-            "",
         ]
     )
+    if (run_dir / INTERVAL_PREDICTIONS_FILENAME).exists():
+        lines.append(
+            "- `interval_predictions.parquet`, `interval_metrics.parquet`, "
+            "`interval_aggregate.csv` (split-conformal intervals)"
+        )
+    lines.append("")
     report_path = run_dir / REPORT_FILENAME
     report_path.write_text("\n".join(lines), encoding="utf-8")
     summary_json = {
@@ -520,6 +573,7 @@ def run_report(run_dir: Path) -> Path:
         "has_backtest": bool(not backtest_summary.empty),
         "has_feature_importance": bool(not feature_importance_summary.empty),
         "has_bot_diagnostics": bool(not bot_summary.empty),
+        "has_intervals": bool(not interval_summary.empty),
         "artifacts": [
             name
             for name in (
@@ -531,6 +585,9 @@ def run_report(run_dir: Path) -> Path:
                 ABLATION_METRICS_FILENAME,
                 "shap_values.parquet",
                 "bot_filter_summary.csv",
+                INTERVAL_PREDICTIONS_FILENAME,
+                INTERVAL_METRICS_FILENAME,
+                INTERVAL_AGGREGATE_CSV_FILENAME,
             )
             if (run_dir / name).exists()
         ],

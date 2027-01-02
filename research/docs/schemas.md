@@ -183,6 +183,31 @@ present. Targets are null for the last bar (no next bar yet).
 | `y_true_direction` | 0 or 1 | Target direction |
 | `seed` | integer | Run seed |
 
+## interval_predictions
+
+Written to `data/results/<run_id>/interval_predictions.parquet` only when
+intervals are enabled (`--intervals` or `intervals.enabled: true`). One row per
+test prediction with split-conformal bounds.
+
+| Field | Type | Definition |
+| --- | --- | --- |
+| `run_id`, `model`, `setting`, `coin`, `seed`, `fold` | as in `predictions` | Identification columns |
+| `timestamp_utc` | datetime (UTC) | Feature bar `t` |
+| `regime` | `bull \| bear \| high-vol` | Test-bar regime label for segmentation |
+| `y_true_return`, `y_hat_return` | float | Same targets/point forecasts as `predictions` |
+| `lower_return`, `upper_return` | float | Symmetric conformal bounds `y_hat ± radius` |
+| `interval_width` | float >= 0 | `upper_return - lower_return` |
+| `covered` | boolean | Whether `lower_return <= y_true_return <= upper_return` |
+| `target_coverage` | float in `(0, 1)` | Configured `intervals.coverage` |
+
+`interval_metrics.parquet` has one row per model/setting/coin/seed and segment
+(`overall`, `bull`, `bear`, `high-vol`) with `n`, empirical `coverage` and
+`mean_width`. `interval_aggregate.csv`/`.parquet` averages `n`, `coverage` and
+`mean_width` across seeds and includes `n_seeds` plus `_mean`/`_std` columns.
+The conformal radius uses absolute residuals on that fold's chronological
+calibration slice with finite-sample rank `ceil((n + 1) * coverage)` (clamped
+to the largest calibration residual when the rank exceeds `n`).
+
 ## Leakage contract
 
 These rules are enforced by tests from Phase 1 for market features and from
@@ -197,6 +222,8 @@ Phase 3 for stream features:
    for bar `t`.
 6. Engagement uses only snapshots taken at or before prediction time; missing
    snapshots use engagement factor 1 and record the limitation.
+7. Conformal calibration uses a chronological slice inside each training fold
+   that is disjoint from model fitting/validation and never uses test targets.
 
 ## metrics
 

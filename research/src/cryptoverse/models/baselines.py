@@ -21,21 +21,42 @@ ARIMA_ORDER_GRID: tuple[tuple[int, int, int], ...] = tuple(
 )
 
 
-def predict_naive(train_frame: pd.DataFrame, test_frame: pd.DataFrame) -> Forecast:
+def _naive_direction(frame: pd.DataFrame) -> np.ndarray:
+    if "return_lag_1" not in frame.columns:
+        raise ValueError("naive baseline needs return_lag_1 in the test frame")
+    previous_return = pd.to_numeric(frame["return_lag_1"], errors="coerce").to_numpy(dtype=float)
+    if not np.isfinite(previous_return).all():
+        raise ValueError("return_lag_1 contains null or non-finite values")
+    return (previous_return > 0.0).astype(float)
+
+
+def predict_naive(
+    train_frame: pd.DataFrame,
+    test_frame: pd.DataFrame,
+    *,
+    calibration_frame: pd.DataFrame | None = None,
+) -> Forecast:
     """Return forecast: return = 0, direction = previous bar direction.
 
     ``return_lag_1`` at bar ``t`` is the completed return ``r(t)``, so its sign
     is the previous direction visible at the close of bar ``t``.
     """
     del train_frame
-    if "return_lag_1" not in test_frame.columns:
-        raise ValueError("naive baseline needs return_lag_1 in the test frame")
-    previous_return = pd.to_numeric(test_frame["return_lag_1"], errors="coerce").to_numpy(dtype=float)
-    if not np.isfinite(previous_return).all():
-        raise ValueError("return_lag_1 contains null or non-finite values")
+    p_up = _naive_direction(test_frame)
     returns = np.zeros(len(test_frame), dtype=float)
-    p_up = (previous_return > 0.0).astype(float)
-    return Forecast(y_hat_return=returns, p_up=p_up, details={"direction_rule": "previous_return_positive"})
+    calibration_returns = (
+        np.zeros(len(calibration_frame), dtype=float)
+        if calibration_frame is not None and not calibration_frame.empty
+        else None
+    )
+    if calibration_frame is not None and not calibration_frame.empty:
+        _naive_direction(calibration_frame)
+    return Forecast(
+        y_hat_return=returns,
+        p_up=p_up,
+        details={"direction_rule": "previous_return_positive"},
+        calibration_y_hat_return=calibration_returns,
+    )
 
 
 def _fit_best_arima(series: np.ndarray) -> tuple[tuple[int, int, int], float, Any]:
@@ -76,19 +97,40 @@ def fit_arima_order(train_returns: pd.Series | np.ndarray) -> tuple[tuple[int, i
     return order, aic
 
 
+def _arima_steps(
+    frame: pd.DataFrame,
+    train_end: pd.Timestamp,
+    bar_delta: pd.Timedelta,
+    *,
+    label: str,
+) -> list[int]:
+    if "timestamp_utc" not in frame.columns:
+        raise ValueError(f"ARIMA {label} frame is missing column: timestamp_utc")
+    times = pd.to_datetime(frame["timestamp_utc"], utc=True)
+    steps: list[int] = []
+    for timestamp in times:
+        delta = pd.Timestamp(timestamp) - train_end
+        if delta <= pd.Timedelta(0):
+            raise ValueError(f"ARIMA {label} timestamps must be after the training fold")
+        step = int(round(delta / bar_delta))
+        if step < 1:
+            raise ValueError(f"ARIMA {label} forecast step must be at least 1")
+        steps.append(step)
+    return steps
+
+
 def predict_arima(
     train_frame: pd.DataFrame,
     test_frame: pd.DataFrame,
     *,
     freq: str = "1h",
+    calibration_frame: pd.DataFrame | None = None,
 ) -> Forecast:
-    """Fit ARIMA on the training fold only and forecast the test targets."""
+    """Fit ARIMA on the supplied training frame and forecast test/calibration rows."""
     required_train = {"timestamp_utc", "target_return"}
     missing_train = required_train - set(train_frame.columns)
     if missing_train:
         raise ValueError(f"ARIMA train frame is missing columns: {sorted(missing_train)}")
-    if "timestamp_utc" not in test_frame.columns:
-        raise ValueError("ARIMA test frame is missing column: timestamp_utc")
     if test_frame.empty:
         raise ValueError("ARIMA test frame must not be empty")
 
@@ -104,17 +146,13 @@ def predict_arima(
     bar_delta = pd.Timedelta(freq)
     train_end = pd.Timestamp(train["timestamp_utc"].iloc[-1])
 
-    test_times = pd.to_datetime(test_frame["timestamp_utc"], utc=True)
-    steps: list[int] = []
-    for timestamp in test_times:
-        delta = pd.Timestamp(timestamp) - train_end
-        if delta <= pd.Timedelta(0):
-            raise ValueError("ARIMA test timestamps must be after the training fold")
-        step = int(round(delta / bar_delta))
-        if step < 1:
-            raise ValueError("ARIMA forecast step must be at least 1")
-        steps.append(step)
-    max_steps = max(steps)
+    steps = _arima_steps(test_frame, train_end, bar_delta, label="test")
+    calibration_steps = (
+        _arima_steps(calibration_frame, train_end, bar_delta, label="calibration")
+        if calibration_frame is not None and not calibration_frame.empty
+        else []
+    )
+    max_steps = max([*steps, *calibration_steps])
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         forecast_values = np.asarray(fitted.forecast(steps=max_steps), dtype=float)
@@ -122,8 +160,14 @@ def predict_arima(
         raise RuntimeError("ARIMA produced non-finite forecasts")
     y_hat = np.asarray([forecast_values[step - 1] for step in steps], dtype=float)
     p_up = (y_hat > 0.0).astype(float)
+    calibration_y_hat = (
+        np.asarray([forecast_values[step - 1] for step in calibration_steps], dtype=float)
+        if calibration_steps
+        else None
+    )
     return Forecast(
         y_hat_return=y_hat,
         p_up=p_up,
         details={"order": list(order), "aic": float(aic), "steps": steps},
+        calibration_y_hat_return=calibration_y_hat,
     )

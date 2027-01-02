@@ -39,6 +39,15 @@ from .ablation import (
     variant_config_dict,
 )
 from .backtest import backtest, combine_backtests, select_threshold, simulate_positions
+from .intervals import (
+    INTERVAL_METRIC_COLUMNS,
+    INTERVAL_METRICS_FILENAME,
+    INTERVAL_PREDICTION_COLUMNS,
+    INTERVAL_PREDICTIONS_FILENAME,
+    conformal_interval_bounds,
+    conformal_quantile,
+    interval_metrics,
+)
 from .metrics import METRIC_COLUMNS, REGIME_SEGMENTS, metrics
 from .walk_forward import Fold, walk_forward_folds
 
@@ -103,6 +112,8 @@ class RunResult:
     backtest: pd.DataFrame | None = None
     feature_importance: pd.DataFrame | None = None
     shap_values: pd.DataFrame | None = None
+    interval_predictions: pd.DataFrame | None = None
+    interval_metrics: pd.DataFrame | None = None
 
 
 @dataclass(frozen=True)
@@ -539,26 +550,42 @@ class ExperimentRunner:
         list[str],
         dict[float, tuple[Any, np.ndarray]],
         pd.DataFrame | None,
+        pd.DataFrame | None,
     ]:
         train_frame = fold_data.train
         test_frame = fold_data.test
         validation_p_up: np.ndarray | None = None
         val_returns: np.ndarray | None = None
         forecast_details: dict[str, Any]
+        calibration_frame: pd.DataFrame | None = None
+        calibration_targets: np.ndarray | None = None
+
+        if self.config.intervals.enabled:
+            model_train, calibration_frame = split_train_validation(
+                train_frame,
+                self.config.intervals.calibration_fraction,
+            )
+        else:
+            model_train = train_frame
+        fit_frame, val_frame = split_train_validation(
+            model_train,
+            self.config.models.validation_fraction,
+        )
 
         if model in BASELINE_MODELS:
-            fit_frame, val_frame = split_train_validation(
-                train_frame,
-                self.config.models.validation_fraction,
-            )
             if model == "naive":
-                forecast = predict_naive(train_frame, test_frame)
+                forecast = predict_naive(
+                    model_train,
+                    test_frame,
+                    calibration_frame=calibration_frame,
+                )
                 validation_forecast = predict_naive(fit_frame, val_frame)
             else:
                 forecast = predict_arima(
-                    train_frame,
+                    model_train,
                     test_frame,
                     freq=self.config.data.frequency,
+                    calibration_frame=calibration_frame,
                 )
                 validation_forecast = predict_arima(
                     fit_frame,
@@ -569,10 +596,6 @@ class ExperimentRunner:
             val_returns = val_frame["target_return"].to_numpy(dtype=float)
             forecast_details = dict(forecast.details)
         elif model in NEURAL_MODEL_SET:
-            fit_frame, val_frame = split_train_validation(
-                train_frame,
-                self.config.models.validation_fraction,
-            )
             X_fit, fit_used = self._neural_sequences(
                 fold_data, fit_frame, setting, variant, require_all=False
             )
@@ -586,6 +609,14 @@ class ExperimentRunner:
             X_test, _ = self._neural_sequences(
                 fold_data, test_frame, setting, variant, require_all=True
             )
+            X_calibration = None
+            if calibration_frame is not None:
+                X_calibration, cal_used = self._neural_sequences(
+                    fold_data, calibration_frame, setting, variant, require_all=False
+                )
+                if len(X_calibration) < 1:
+                    raise RuntimeError(f"{model} has no calibration sequences with full history")
+                calibration_targets = cal_used["target_return"].to_numpy(dtype=float)
             forecast = fit_predict_neural(
                 model,
                 X_fit,
@@ -597,18 +628,20 @@ class ExperimentRunner:
                 X_test,
                 self.config.models.dl,
                 seed,
+                X_calibration=X_calibration,
             )
             validation_p_up = forecast.validation_p_up
             val_returns = val_used["target_return"].to_numpy(dtype=float)
             forecast_details = dict(forecast.details)
         else:
-            fit_frame, val_frame = split_train_validation(
-                train_frame,
-                self.config.models.validation_fraction,
-            )
             X_fit = self._encode_features(fit_frame, setting, variant)
             X_val = self._encode_features(val_frame, setting, variant)
             X_test = self._encode_features(test_frame, setting, variant)
+            X_calibration = (
+                self._encode_features(calibration_frame, setting, variant)
+                if calibration_frame is not None
+                else None
+            )
             y_fit = fit_frame["target_return"].to_numpy(dtype=float)
             y_val = val_frame["target_return"].to_numpy(dtype=float)
             d_fit = fit_frame["target_direction"].to_numpy(dtype=int)
@@ -625,6 +658,7 @@ class ExperimentRunner:
                     self.config.models.xgboost,
                     seed,
                     setting=setting,
+                    X_calibration=X_calibration,
                 )
             elif model == "xgboost":
                 forecast = fit_predict_xgboost(
@@ -637,6 +671,7 @@ class ExperimentRunner:
                     X_test,
                     self.config.models.xgboost,
                     seed,
+                    X_calibration=X_calibration,
                 )
             elif model == "svr":
                 fit = fit_svr_model(
@@ -647,12 +682,15 @@ class ExperimentRunner:
                     c_grid=list(self.config.models.svr_c_grid),
                     epsilon_grid=list(self.config.models.svr_epsilon_grid),
                 )
-                forecast = predict_svr(fit, X_test)
+                forecast = predict_svr(fit, X_test, X_calibration=X_calibration)
             else:
                 raise ValueError(f"unsupported model: {model}")
             validation_p_up = forecast.validation_p_up
             val_returns = val_frame["target_return"].to_numpy(dtype=float)
             forecast_details = dict(forecast.details)
+
+        if calibration_frame is not None and calibration_targets is None:
+            calibration_targets = calibration_frame["target_return"].to_numpy(dtype=float)
 
         if len(forecast.y_hat_return) != len(test_frame) or len(forecast.p_up) != len(test_frame):
             raise RuntimeError(f"{model} returned the wrong prediction length")
@@ -681,7 +719,7 @@ class ExperimentRunner:
                 seed=seed,
                 fold_index=int(fold_data.fold.index),
                 threshold=float(threshold),
-                train_frame=train_frame,
+                train_frame=model_train,
             )
 
         p_up = np.clip(np.asarray(forecast.p_up, dtype=float), 0.0, 1.0)
@@ -724,6 +762,45 @@ class ExperimentRunner:
                 value_name="shap_value",
             )
         regimes = [str(fold_data.regime_by_timestamp[timestamp]) for timestamp in test_frame["_timestamp"]]
+
+        interval_frame: pd.DataFrame | None = None
+        interval_details: dict[str, Any] | None = None
+        if calibration_frame is not None:
+            calibration_y_hat = forecast.calibration_y_hat_return
+            if calibration_y_hat is None or calibration_targets is None:
+                raise RuntimeError(f"{model} did not provide calibration forecasts for intervals")
+            if len(calibration_y_hat) != len(calibration_targets):
+                raise RuntimeError(f"{model} calibration forecast and target lengths differ")
+            target_coverage = float(self.config.intervals.coverage)
+            radius = conformal_quantile(calibration_targets - calibration_y_hat, target_coverage)
+            lower, upper = conformal_interval_bounds(y_hat, radius)
+            interval_frame = rows[
+                [
+                    "run_id",
+                    "model",
+                    "setting",
+                    "coin",
+                    "seed",
+                    "fold",
+                    "timestamp_utc",
+                    "y_true_return",
+                    "y_hat_return",
+                ]
+            ].copy()
+            interval_frame["regime"] = regimes
+            interval_frame["lower_return"] = lower
+            interval_frame["upper_return"] = upper
+            interval_frame["interval_width"] = upper - lower
+            interval_frame["covered"] = (y_true >= lower) & (y_true <= upper)
+            interval_frame["target_coverage"] = target_coverage
+            interval_frame = interval_frame[list(INTERVAL_PREDICTION_COLUMNS)]
+            interval_details = {
+                "target_coverage": target_coverage,
+                "calibration_fraction": float(self.config.intervals.calibration_fraction),
+                "calibration_n": int(len(calibration_targets)),
+                "radius": float(radius),
+            }
+
         fee = float(self.config.backtest.fee)
         slippages = list(
             dict.fromkeys(
@@ -744,9 +821,11 @@ class ExperimentRunner:
             "threshold": float(threshold),
             "backtest": backtest_details,
         }
+        if interval_details is not None:
+            details["interval"] = interval_details
         if fold_data.bot_stats is not None:
             details["bot_stats"] = fold_data.bot_stats
-        return rows, details, regimes, simulations, shap_frame
+        return rows, details, regimes, simulations, shap_frame, interval_frame
 
     def _feature_importance_frame(
         self,
@@ -812,8 +891,9 @@ class ExperimentRunner:
         fold_details: list[dict[str, Any]] = []
         fold_simulations: list[dict[float, tuple[Any, np.ndarray]]] = []
         shap_frames: list[pd.DataFrame] = []
+        interval_frames: list[pd.DataFrame] = []
         for fold_data in fold_rows:
-            frame, details, fold_regimes, simulations, shap_frame = self._predict_fold(
+            frame, details, fold_regimes, simulations, shap_frame, interval_frame = self._predict_fold(
                 model, setting, seed, fold_data, variant=variant
             )
             prediction_frames.append(frame)
@@ -822,6 +902,8 @@ class ExperimentRunner:
             fold_simulations.append(simulations)
             if shap_frame is not None and not shap_frame.empty:
                 shap_frames.append(shap_frame)
+            if interval_frame is not None and not interval_frame.empty:
+                interval_frames.append(interval_frame)
         predictions = pd.concat(prediction_frames, ignore_index=True)
         predictions["model"] = model_label
         validated_rows = []
@@ -840,6 +922,22 @@ class ExperimentRunner:
         metric_frame.insert(3, "coin", coin)
         metric_frame.insert(4, "seed", int(seed))
         metric_frame = metric_frame[["run_id", "model", "setting", "coin", "seed", *METRIC_COLUMNS]]
+
+        interval_predictions = None
+        interval_metric_frame = None
+        if interval_frames:
+            interval_predictions = pd.concat(interval_frames, ignore_index=True)
+            interval_predictions["model"] = model_label
+            interval_predictions = interval_predictions[list(INTERVAL_PREDICTION_COLUMNS)]
+            interval_metric_frame = interval_metrics(interval_predictions)
+            interval_metric_frame.insert(0, "run_id", self.run_id)
+            interval_metric_frame.insert(1, "model", model_label)
+            interval_metric_frame.insert(2, "setting", setting)
+            interval_metric_frame.insert(3, "coin", coin)
+            interval_metric_frame.insert(4, "seed", int(seed))
+            interval_metric_frame = interval_metric_frame[
+                ["run_id", "model", "setting", "coin", "seed", *INTERVAL_METRIC_COLUMNS]
+            ]
 
         slippages = list(fold_simulations[0].keys())
         fee = float(self.config.backtest.fee)
@@ -885,6 +983,8 @@ class ExperimentRunner:
             backtest=backtest_frame,
             feature_importance=feature_importance,
             shap_values=shap_values,
+            interval_predictions=interval_predictions,
+            interval_metrics=interval_metric_frame,
         )
 
     def _modes_for_model(
@@ -1196,6 +1296,24 @@ def write_run_results(
         pd.concat(shap_tables, ignore_index=True).to_parquet(
             run_dir / SHAP_VALUES_FILENAME, index=False
         )
+    interval_tables = [
+        result.interval_predictions
+        for result in results
+        if result.interval_predictions is not None and not result.interval_predictions.empty
+    ]
+    if interval_tables:
+        pd.concat(interval_tables, ignore_index=True).to_parquet(
+            run_dir / INTERVAL_PREDICTIONS_FILENAME, index=False
+        )
+    interval_metric_tables = [
+        result.interval_metrics
+        for result in results
+        if result.interval_metrics is not None and not result.interval_metrics.empty
+    ]
+    if interval_metric_tables:
+        pd.concat(interval_metric_tables, ignore_index=True).to_parquet(
+            run_dir / INTERVAL_METRICS_FILENAME, index=False
+        )
 
     git_hash, git_dirty = _git_state(Path(base_dir))
     metadata: dict[str, Any] = {
@@ -1208,6 +1326,17 @@ def write_run_results(
         "settings": list(settings),
         "coins": list(coins),
         "config_snapshot": config.model_dump(mode="json"),
+        "intervals": {
+            "enabled": bool(config.intervals.enabled),
+            "method": "split_conformal_abs_residual" if config.intervals.enabled else None,
+            "target_coverage": float(config.intervals.coverage),
+            "calibration_fraction": float(config.intervals.calibration_fraction),
+            "n_predictions": (
+                int(sum(len(table) for table in interval_tables))
+                if interval_tables
+                else 0
+            ),
+        },
         "skipped": list(skipped),
         "results": [
             {

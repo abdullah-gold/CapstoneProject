@@ -25,6 +25,12 @@ from .evaluation.experiment import (
     write_ablation_results,
     write_run_results,
 )
+from .evaluation.intervals import (
+    INTERVAL_AGGREGATE_CSV_FILENAME,
+    INTERVAL_AGGREGATE_FILENAME,
+    INTERVAL_METRICS_FILENAME,
+    aggregate_interval_metrics,
+)
 from .evaluation.report import run_report
 from .features.build_table import (
     HOURLY_FEATURES_FILENAME,
@@ -106,6 +112,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--ablation-variants",
         action="append",
         help="ablation variant(s) for --ablations; repeatable or comma-separated",
+    )
+    parser.add_argument(
+        "--intervals",
+        action="store_true",
+        help="also compute split-conformal prediction intervals and coverage metrics",
     )
     return parser
 
@@ -388,6 +399,10 @@ def _flatten_options(values: list[str] | None, name: str) -> list[str]:
 
 
 def _run_train(config: AppConfig, base_dir: Path, args: argparse.Namespace) -> int:
+    if args.intervals:
+        config = config.model_copy(
+            update={"intervals": config.intervals.model_copy(update={"enabled": True})}
+        )
     coins = _selected_coins(config, args.coin)
     models = _flatten_options(args.models, "models") or list(SUPPORTED_MODELS)
     settings = _flatten_options(args.settings, "settings") or ["A", "B", "C"]
@@ -433,6 +448,12 @@ def _run_train(config: AppConfig, base_dir: Path, args: argparse.Namespace) -> i
     summary = summarize_metrics(pd.concat([result.metrics for result in results], ignore_index=True))
     print(summary.to_string(index=False))
     print(f"wrote predictions, metrics, backtest and metadata to {run_dir}")
+    if config.intervals.enabled:
+        print(
+            f"computed split-conformal intervals at target coverage "
+            f"{config.intervals.coverage:g} on a {config.intervals.calibration_fraction:g} "
+            "temporal calibration slice per training fold"
+        )
     if args.ablations:
         variants = _flatten_options(args.ablation_variants, "ablation-variants") or list(
             ABLATION_VARIANTS
@@ -494,6 +515,12 @@ def _run_eval(config: AppConfig, base_dir: Path, args: argparse.Namespace) -> in
     print(summary.to_string(index=False))
     print(f"wrote evaluation summary to {output_path}")
     print(f"wrote seed mean/std aggregate to {run_dir / 'evaluation_aggregate.parquet'}")
+    interval_metrics_path = run_dir / INTERVAL_METRICS_FILENAME
+    if interval_metrics_path.exists():
+        interval_summary = aggregate_interval_metrics(pd.read_parquet(interval_metrics_path))
+        interval_summary.to_parquet(run_dir / INTERVAL_AGGREGATE_FILENAME, index=False)
+        interval_summary.to_csv(run_dir / INTERVAL_AGGREGATE_CSV_FILENAME, index=False)
+        print(f"wrote interval aggregate to {run_dir / INTERVAL_AGGREGATE_FILENAME}")
     return 0
 
 

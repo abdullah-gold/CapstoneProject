@@ -482,6 +482,49 @@ Date: 2027-01-01 (Phase 0, updated for Phases 1-6)
     remain blocked on approved posts/labels/FinBERT scores.
 - Real inputs remain intentionally absent; see "Things not claimed".
 
+## Conformal prediction interval extension
+
+- **Opt-in and leakage-safe.** Split-conformal intervals are disabled by
+  default (`intervals.enabled: false`); `--intervals` or the config flag
+  enables them without changing existing predictions, metrics or reports when
+  off. Inside each walk-forward fold, a chronological
+  `intervals.calibration_fraction` slice at the end of the training fold is
+  split off before the fitting/validation split. Model fitting, early
+  stopping, threshold tuning and calibration are therefore temporally
+  disjoint, and test targets never enter calibration or interval widths.
+- **Method.** Nonconformity score is the absolute residual
+  `|y_true - y_hat|` on calibration rows. Radius is the finite-sample
+  split-conformal quantile `ceil((n_cal + 1) * coverage)`, clamped to the
+  largest calibration residual when the rank exceeds `n_cal`; intervals are
+  symmetric around the point forecast `y_hat ± radius`. Default target
+  coverage is `0.90`.
+- **Model coverage.** All supported models expose out-of-sample calibration
+  forecasts on the fold's calibration slice: naive/ARIMA predict the
+  calibration timestamps, XGBoost/SVR/CredSent-XGB predict encoded features,
+  and neural models predict causal sequence windows using scalers fit only on
+  the fit slice. ARIMA fits on the model-training slice and forecasts both
+  calibration and test horizons.
+- **Artifacts.** With intervals enabled, runs write
+  `interval_predictions.parquet` (per test row lower/upper bounds, width,
+  covered flag and target coverage),
+  `interval_metrics.parquet` (per seed/segment coverage and mean width),
+  `interval_aggregate.csv`/`.parquet` after `eval`/`report`, and interval
+  config/method/calibration metadata in `run_metadata.json`. `report` renders
+  an overall and per-regime interval table and lists the artifacts.
+- **Verification.** `make test` and `make lint` pass (108 tests), including
+  finite-sample quantile rank behavior, interval metrics/aggregation,
+  calibration-forecast APIs for XGBoost/SVR, leakage isolation from poisoned
+  test targets, interval outputs for neural models, and end-to-end CLI
+  train/eval/report runs with `--intervals` plus disabled-path assertions.
+  On ignored local output
+  `data/results/phase5-eth-sol-intervals`, all seven setting-A ETH/SOL models
+  produced 10,754 interval prediction rows on real Binance data with
+  calibration slice size 63 per fold; empirical coverage was above the 0.90
+  target (ETH models around 0.958-0.980, SOL around 0.943-0.954) with interval
+  widths around 0.026-0.039 log-return. This is pipeline verification only:
+  time-series exchangeability is not guaranteed, so coverage is a diagnostic
+  and not a research claim.
+
 ## Phase 6 read-only API decisions
 
 - **Scope and storage.** `src/cryptoverse/api/` is a read-only FastAPI layer
@@ -605,4 +648,6 @@ real sources, labels and FinBERT dependencies are in place; Phase 4-5 verify
 models on real BTC/ETH/SOL setting A and synthetic demo BTC/ETH/SOL A/B/C. The Phase 6 FastAPI layer
 only serves stored outputs and saved-model smoke predictions (no production
 auth, persistent rate limiting or live data); it is not a deployed service
-and adds no research findings.
+and adds no research findings. Optional conformal interval coverage on real
+setting-A data is a pipeline diagnostic, not evidence of calibrated
+uncertainty or improved forecasts.
