@@ -12,7 +12,7 @@ features or speed. No research findings are claimed yet; Phase 5 produces
 local walk-forward pipeline results and clearly labelled synthetic smoke
 results only.
 
-## Status: Phase 6 implementation complete (local verification)
+## Status: Phases 0-6 complete (local verification); Phase 7 app layer in `backend/`
 
 - **Phase 0:** scaffold, configuration, Pydantic schemas and tests.
 - **Phase 1:** Binance hourly OHLCV ingestion (resumable, idempotent, retries
@@ -25,7 +25,8 @@ results only.
   post-id cache, source trust resolution and credibility weights, writing
   `filtered_posts.parquet`, `scored_posts.parquet` and `bot_metrics.json`.
 - **Phase 5:** LSTM, GRU and Transformer multi-task neural models (24-bar
-  windows, validation early stopping, 5 seeds, mean/std reporting),
+  windows, validation early stopping, 5 seeds, mean/std reporting), real
+  Binance setting-A verification runs for BTC, ETH and SOL,
   CredSent-XGB (setting-C XGBoost regressor + classifier), long-or-flat
   backtests with fees, default slippage and sensitivity grid, threshold tuned
   on validation inside each training fold, Diebold-Mariano tests with HLN
@@ -49,7 +50,8 @@ results only.
 
 Real Phase 2-3 collection and scoring are blocked on external inputs, so they
 are verified with clearly labelled synthetic fixtures only (see
-`docs/decisions.md`):
+`docs/decisions.md`). Real Binance prices/features exist for BTC, ETH and SOL;
+only setting A can run until approved posts, labels and FinBERT scores exist:
 
 - `config/source_trust.yaml` has no approved enabled news feeds yet.
 - Reddit API access/credentials are not present; the code uses the official

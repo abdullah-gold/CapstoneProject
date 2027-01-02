@@ -473,6 +473,13 @@ Date: 2027-01-01 (Phase 0, updated for Phases 1-6)
   - Real BTC setting A (`data/results/phase5-btc-real`): available models on
     real Binance data with no synthetic inputs; settings B/C skip visibly and
     remain blocked on approved posts/labels/FinBERT scores as above.
+  - Real ETH/SOL setting A (`data/results/phase5-eth-sol-real`): one month of
+    real Binance ETH/SOL bars ingested and merged with BTC in
+    `market_features.parquet`; naive, ARIMA, XGBoost, SVR, LSTM, GRU and
+    Transformer runs with 5 neural seeds, backtests, DM tests, SHAP and report.
+    Saved XGBoost artifacts also serve `POST /predict` for ETH and SOL with
+    `synthetic_demo=false`. This is pipeline verification only; settings B/C
+    remain blocked on approved posts/labels/FinBERT scores.
 - Real inputs remain intentionally absent; see "Things not claimed".
 
 ## Phase 6 read-only API decisions
@@ -587,15 +594,15 @@ Date: 2027-01-01 (Phase 0, updated for Phases 1-6)
 ## Things not claimed
 
 No research findings are claimed. Real bot labels, real FinBERT sentiment
-scores, real settings B/C results, real ablations and real ETH/SOL results are
-not claimed; only clearly labelled synthetic demo runs exercise the complete
-Phase 5 matrix. Real BTC setting A runs on real Binance market data are
-pipeline verification only. All thresholds and model parameters remain
-starting guesses from the prompt. Phase 1 verified real Binance OHLCV
-ingestion and market feature generation; Phases 2-3 verify the social/news
-pipeline only with synthetic fixtures/demo data until approved real sources,
-labels and FinBERT dependencies are in place; Phase 4-5 verify models on real
-BTC setting A and synthetic demo BTC/ETH/SOL A/B/C. The Phase 6 FastAPI layer
+scores, real settings B/C results, real ablations and real ETH/SOL settings
+B/C results are not claimed; only clearly labelled synthetic demo runs exercise
+the complete Phase 5 matrix. Real BTC/ETH/SOL setting A runs on real Binance
+market data are pipeline verification only. All thresholds and model
+parameters remain starting guesses from the prompt. Phase 1 verified real
+Binance OHLCV ingestion and market feature generation; Phases 2-3 verify the
+social/news pipeline only with synthetic fixtures/demo data until approved
+real sources, labels and FinBERT dependencies are in place; Phase 4-5 verify
+models on real BTC/ETH/SOL setting A and synthetic demo BTC/ETH/SOL A/B/C. The Phase 6 FastAPI layer
 only serves stored outputs and saved-model smoke predictions (no production
 auth, persistent rate limiting or live data); it is not a deployed service
 and adds no research findings.

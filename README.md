@@ -1,11 +1,12 @@
 # CryptoVerse
 
-CryptoVerse is a cryptocurrency dashboard project with a Next.js frontend and a FastAPI backend.
+CryptoVerse is a cryptocurrency dashboard and research project with a Next.js frontend, a FastAPI app backend and an offline research pipeline.
 
 ## Project layout
 
 - `frontend/` — Next.js and TypeScript web application.
-- `backend/` — FastAPI service, SQLite data layer, and backend tests.
+- `backend/` — FastAPI app service (auth, paper trading, community, WebSocket prices) with PostgreSQL/TimescaleDB support and SQLite local/test fallback.
+- `research/` — leakage-safe ML research pipeline (Binance/news/Reddit/X ingestion, features, walk-forward models, reports) and its read-only FastAPI layer. See `research/README.md`.
 
 ## Run the frontend
 
