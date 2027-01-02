@@ -14,6 +14,9 @@ class Settings:
     seed_demo_content: bool = True
     token_ttl_hours: int = 24 * 7
     ws_price_interval_seconds: float = 5.0
+    live_market_base_url: str = "https://api.binance.com"
+    live_market_cache_seconds: float = 5.0
+    live_market_timeout_seconds: float = 10.0
     cors_origins: tuple[str, ...] = ()
 
     @staticmethod
@@ -23,11 +26,14 @@ class Settings:
         if not key and env != "production":
             key = secrets.token_urlsafe(32)  # tokens stop working after a restart
         flag = lambda name, default: os.environ.get(name, default).strip().lower() in ("1", "true", "yes")  # noqa: E731
-        interval_raw = os.environ.get("WS_PRICE_INTERVAL_SECONDS", "5")
-        try:
-            interval = float(interval_raw)
-        except ValueError as exc:
-            raise RuntimeError("WS_PRICE_INTERVAL_SECONDS must be a number.") from exc
+        def number(name: str, default: str) -> float:
+            raw = os.environ.get(name, default)
+            try:
+                return float(raw)
+            except ValueError as exc:
+                raise RuntimeError(f"{name} must be a number.") from exc
+
+        interval = number("WS_PRICE_INTERVAL_SECONDS", "5")
         return Settings(
             env=env,
             secret_key=key,
@@ -38,6 +44,9 @@ class Settings:
             seed_demo_content=flag("SEED_DEMO_CONTENT", "true" if env != "production" else "false"),
             token_ttl_hours=int(os.environ.get("TOKEN_TTL_HOURS", str(24 * 7))),
             ws_price_interval_seconds=interval,
+            live_market_base_url=os.environ.get("LIVE_MARKET_BASE_URL", "https://api.binance.com").strip(),
+            live_market_cache_seconds=number("LIVE_MARKET_CACHE_SECONDS", "5"),
+            live_market_timeout_seconds=number("LIVE_MARKET_TIMEOUT_SECONDS", "10"),
             cors_origins=tuple(o.strip() for o in os.environ.get("CORS_ORIGINS", "").split(",") if o.strip()),
         )
 
@@ -59,7 +68,12 @@ class Settings:
         if self.data_source not in ("demo", "live"):
             raise RuntimeError("DATA_SOURCE must be demo or live.")
         if self.data_source == "live":
-            raise NotImplementedError("The live market data source is not implemented yet. See app/market.py.")
+            if not self.live_market_base_url.startswith(("http://", "https://")):
+                raise RuntimeError("LIVE_MARKET_BASE_URL must start with http:// or https://.")
+            if not 0.0 <= self.live_market_cache_seconds <= 3600:
+                raise RuntimeError("LIVE_MARKET_CACHE_SECONDS must be between 0 and 3600.")
+            if not 0.1 <= self.live_market_timeout_seconds <= 120:
+                raise RuntimeError("LIVE_MARKET_TIMEOUT_SECONDS must be between 0.1 and 120.")
         if self.production:
             if len(self.secret_key) < 32:
                 raise RuntimeError("SECRET_KEY must be set to at least 32 characters in production.")

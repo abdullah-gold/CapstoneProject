@@ -5,7 +5,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-from . import community, db, ws
+from . import community, db, live_market, market, ws
 from .config import Settings
 from .errors import ApiError
 from .ratelimit import RateLimiter
@@ -26,6 +26,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
     app.state.settings = settings
     app.state.limiter = RateLimiter()
+
+    if settings.data_source == "live":
+        market.set_live_provider(
+            live_market.LiveMarket(
+                settings.live_market_base_url,
+                cache_seconds=settings.live_market_cache_seconds,
+                timeout_seconds=settings.live_market_timeout_seconds,
+            )
+        )
+    else:
+        market.set_live_provider(None)
 
     app.state.database = db.init(settings.database_target)
     if settings.seed_demo_content:

@@ -39,7 +39,11 @@ async def price_stream(websocket: WebSocket, symbols: str | None = Query(default
     async def sender() -> None:
         try:
             while not stop.is_set():
-                await send_json(prices.snapshot(selected, demo=demo))
+                try:
+                    payload = prices.snapshot(selected, demo=demo)
+                except ApiError as exc:
+                    payload = {"type": "error", "detail": exc.detail}
+                await send_json(payload)
                 with suppress(asyncio.TimeoutError):
                     await asyncio.wait_for(stop.wait(), timeout=settings.ws_price_interval_seconds)
         except (WebSocketDisconnect, RuntimeError):
@@ -68,7 +72,11 @@ async def price_stream(websocket: WebSocket, symbols: str | None = Query(default
                     await send_json({"type": "error", "detail": exc.detail})
                     continue
                 selected[:] = parsed
-                await send_json(prices.snapshot(selected, demo=demo))
+                try:
+                    payload = prices.snapshot(selected, demo=demo)
+                except ApiError as exc:
+                    payload = {"type": "error", "detail": exc.detail}
+                await send_json(payload)
             else:
                 await send_json({"type": "error", "detail": "Unknown message type. Use ping or subscribe."})
     except WebSocketDisconnect:

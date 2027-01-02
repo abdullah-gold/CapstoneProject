@@ -9,13 +9,12 @@ from .errors import ApiError
 from .util import now_iso
 
 MAX_SYMBOLS = 50
-DEFAULT_SYMBOLS = tuple(market.crypto_symbols())
 
 
 def parse_symbols(raw: str | Iterable[str] | None) -> list[str]:
-    """Validate and de-duplicate requested symbols; defaults to configured crypto assets."""
+    """Validate and de-duplicate requested symbols; defaults to current crypto assets."""
     if raw is None:
-        return list(DEFAULT_SYMBOLS)
+        return list(market.crypto_symbols())
     if isinstance(raw, str):
         parts = raw.split(",")
     else:
@@ -38,16 +37,10 @@ def parse_symbols(raw: str | Iterable[str] | None) -> list[str]:
 
 def snapshot(symbols: list[str], *, demo: bool) -> dict:
     """Return current prices for the selected symbols with an explicit source label."""
-    entries = []
-    for symbol in parse_symbols(symbols):
-        asset = market.asset_by_symbol(symbol)
-        entries.append(
-            {
-                "symbol": symbol,
-                "priceUsdt": asset["priceUsdt"],
-                "change24h": asset["change24h"],
-            }
-        )
+    selected = parse_symbols(symbols)
+    entries = market.quotes(selected)
+    if len(entries) != len(selected):  # pragma: no cover - defensive against provider bugs
+        raise ApiError(503, "Market data did not return every requested symbol.")
     return {
         "type": "prices",
         "source": "demo" if demo else "live",

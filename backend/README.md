@@ -39,6 +39,7 @@ python -m unittest tests.test_core -v        # 29 tests, standard library only
 pip install -r requirements-dev.txt
 python -m unittest tests.test_http -v        # HTTP level, needs fastapi and httpx
 python -m unittest tests.test_phase7 -v      # Phase 7 DB/WebSocket/auth/trading checks
+python -m unittest tests.test_live_market -v # live Binance source (mocked network)
 
 # Optional PostgreSQL integration run against a disposable database whose name contains "test":
 TEST_DATABASE_URL=postgresql://user:pass@localhost:5432/cryptoverse_test \
@@ -53,22 +54,45 @@ test, so they refuse any database whose name does not contain `test`.
 Real: accounts (scrypt password hashes, signed tokens), wallets, orders,
 reserved funds, convert, deposits, watchlists, community posts, likes, polls,
 stream links, per-user data separation, rate limits, validation, PostgreSQL/
-SQLite migrations and the WebSocket price transport.
+SQLite migrations and the WebSocket price transport. With `DATA_SOURCE=live`,
+market assets, 24h changes, sparklines, order book, paper-trading prices and the
+WebSocket quotes come from Binance's public REST API.
 
 Demo (simulated, labelled in the web app and in WebSocket messages): market
-prices, order book, news, forecasts and their metrics, sentiment, spam and bot
-rules, the assistant, seeded community posts and polls. Replace these modules
-with your real pipeline and keep the return shapes:
+prices/order book in the default `demo` mode, news, forecasts and their
+metrics, sentiment, spam and bot rules, the assistant, seeded community posts
+and polls. Replace these modules with your real pipeline and keep the return
+shapes:
 
 | Module | Replace with |
 |---|---|
-| `app/market.py` | live prices, 24h change, 30-point series, overview, news, order book |
+| `app/market.py` | demo facade; `app/live_market.py` already provides live Binance prices, order book and WebSocket prices |
 | `app/forecast.py` | your trained models: median, 80% range, metrics from real backtests, model name and version |
 | `app/sentiment.py` | your credibility-weighted sentiment per platform and your spam and bot detection |
 | `app/assistant.py` | your model with read-only data tools. Never give it order or fund tools |
 | `app/live.py` | platform checks for live status and viewer counts (YouTube, Facebook, Instagram, Telegram, X APIs) |
 
-Production guard: with `APP_ENV=production` the API refuses to start without a strong `SECRET_KEY`, and refuses simulated market data unless `ALLOW_DEMO_DATA=true`. `DATA_SOURCE=live` is not implemented yet and stops at startup on purpose.
+Production guard: with `APP_ENV=production` the API refuses to start without a strong `SECRET_KEY`, and refuses simulated market data unless `ALLOW_DEMO_DATA=true`.
+
+### Live market data mode
+
+Set `DATA_SOURCE=live` to use real Binance public spot data (no API key required;
+`LIVE_MARKET_BASE_URL` is configurable for tests/proxies, with short in-memory
+caching controlled by `LIVE_MARKET_CACHE_SECONDS` and request timeout
+`LIVE_MARKET_TIMEOUT_SECONDS`). Live mode serves:
+
+- `GET /v1/markets/assets` — real BTC, ETH, BNB, XRP, SOL, DOGE, ADA prices,
+  24h changes and 30 hourly closes; USDT is the quote unit (price 1). Fictional
+  demo tokens and stock/commodity placeholders are omitted rather than faked.
+- `GET /v1/trading/orderbook/{symbol}` — real Binance spot depth (8 levels).
+- `WS /v1/ws/prices` — messages labelled `"source": "live", "demo": false`.
+- Paper-trading fills, portfolio valuation, convert and deposits use the fetched
+  live prices.
+
+Demo-only endpoints return `503` in live mode instead of mixing simulated values
+with real prices: `/v1/markets/overview`, `/v1/news/top`, `/v1/forecast/{symbol}`,
+`/v1/sentiment/{symbol}` and `/v1/assistant/chat`. If Binance is unreachable the
+live market endpoints return `503`; there is no silent fallback to demo data.
 
 ## Endpoints
 
@@ -96,12 +120,13 @@ price snapshot immediately and then one update every
 ```
 
 The stream is public and read-only. `source`/`demo` always identify whether
-prices come from the demo provider or a real provider. Unknown or invalid
-symbols return an `error` message and close with code `1008`. Clients may send
-`{"type":"ping"}` (receives `pong`) or `{"type":"subscribe","symbols":["SOL"]}`
-(receives a fresh snapshot for the new selection). The current demo provider
-returns static labelled prices; it does not invent live movements. The
-transport is ready for a real `DATA_SOURCE=live` price provider later.
+prices come from the demo provider or the live Binance provider. Unknown or
+invalid symbols return an `error` message and close with code `1008`. Clients
+may send `{"type":"ping"}` (receives `pong`) or
+`{"type":"subscribe","symbols":["SOL"]}` (receives a fresh snapshot for the new
+selection). Demo mode returns static labelled prices and does not invent live
+movements; `DATA_SOURCE=live` streams cached real Binance quotes and reports
+upstream outages as error messages/503 without falling back to demo values.
 
 ## Phase 7 app-layer notes
 

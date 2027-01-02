@@ -37,8 +37,17 @@ class SecurityTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             Settings(env="production", secret_key="k" * 40).validate()  # demo data in production
         Settings(env="production", secret_key="k" * 40, allow_demo_data=True).validate()
-        with self.assertRaises(NotImplementedError):
-            Settings(env="development", secret_key="k" * 40, data_source="live").validate()
+        Settings(env="development", secret_key="k" * 40, data_source="live").validate()
+        Settings(
+            env="production", secret_key="k" * 40, data_source="live"
+        ).validate()  # real market data may run in production
+        with self.assertRaises(RuntimeError):
+            Settings(
+                env="development",
+                secret_key="k" * 40,
+                data_source="live",
+                live_market_base_url="ftp://example.com",
+            ).validate()
 
 
 class AccountTests(DbCase, unittest.TestCase):

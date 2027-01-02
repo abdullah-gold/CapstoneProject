@@ -51,6 +51,11 @@ def _limit(request: Request, key: str, limit: int, window: float = 60.0) -> None
         raise ApiError(429, "Too many attempts. Please wait a minute and try again.")
 
 
+def _demo_only(request: Request, feature: str) -> None:
+    if request.app.state.settings.data_source != "demo":
+        raise ApiError(503, f"{feature} is not available for the live data source yet.")
+
+
 # ---------- request bodies ----------
 class RegisterIn(BaseModel):
     name: str = Field(min_length=2, max_length=60)
@@ -153,12 +158,14 @@ def assets():
 
 
 @router.get("/markets/overview")
-def overview():
+def overview(request: Request):
+    _demo_only(request, "Market overview")
     return market.overview()
 
 
 @router.get("/news/top")
-def news_top():
+def news_top(request: Request):
+    _demo_only(request, "News")
     return market.stories()
 
 
@@ -172,12 +179,19 @@ def orderbook(symbol: SymbolPath):
 
 # ---------- signed in: research ----------
 @router.get("/forecast/{symbol}")
-def get_forecast(symbol: SymbolPath, user: User, horizon: Annotated[str, Query(max_length=3)] = "1d"):
+def get_forecast(
+    symbol: SymbolPath,
+    request: Request,
+    user: User,
+    horizon: Annotated[str, Query(max_length=3)] = "1d",
+):
+    _demo_only(request, "Forecast")
     return forecast.forecast(symbol.upper(), horizon)
 
 
 @router.get("/sentiment/{symbol}")
-def get_sentiment(symbol: SymbolPath, user: User):
+def get_sentiment(symbol: SymbolPath, request: Request, user: User):
+    _demo_only(request, "Sentiment")
     return sentiment.summary(symbol.upper())
 
 
@@ -265,6 +279,7 @@ def post_vote(poll_id: Annotated[str, Path(max_length=40)], body: VoteIn, user: 
 @router.post("/assistant/chat")
 def post_chat(body: ChatIn, request: Request, user: User):
     _limit(request, f"chat:{user['id']}", 20)
+    _demo_only(request, "Assistant")
     return assistant.chat([m.model_dump() for m in body.messages], body.mode)
 
 

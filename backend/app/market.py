@@ -1,8 +1,8 @@
-"""Market data. DEMO ONLY: deterministic simulated values.
+"""Market data facade: demo values by default, or live Binance data in live mode.
 
-To go live, replace the functions below with a real data source (exchange or data vendor API plus
-your price store). Keep the return shapes: the frontend depends on them. Production refuses to
-start on demo data unless ALLOW_DEMO_DATA=true (see config.py).
+The demo rows below are deterministic simulated values. In live mode the app
+configures a ``LiveMarket`` provider instead; see ``live_market.py``. Return
+shapes stay the same so the frontend contract does not change.
 """
 
 import math
@@ -70,23 +70,61 @@ def _build() -> list[dict]:
 
 _ASSETS = _build()
 _BY_SYMBOL = {a["symbol"]: a for a in _ASSETS}
+_LIVE_PROVIDER = None
+
+
+def set_live_provider(provider) -> None:
+    """Select the active live provider, or ``None`` for the demo source."""
+    global _LIVE_PROVIDER
+    _LIVE_PROVIDER = provider
+
+
+def is_live() -> bool:
+    return _LIVE_PROVIDER is not None
 
 
 def assets() -> list[dict]:
+    if _LIVE_PROVIDER is not None:
+        return _LIVE_PROVIDER.assets()
     return _ASSETS
 
 
 def asset_by_symbol(symbol: str) -> dict | None:
+    if _LIVE_PROVIDER is not None:
+        return _LIVE_PROVIDER.asset_by_symbol(symbol)
     return _BY_SYMBOL.get(symbol)
 
 
 def is_crypto(symbol: str) -> bool:
+    if _LIVE_PROVIDER is not None:
+        return _LIVE_PROVIDER.is_crypto(symbol)
     a = _BY_SYMBOL.get(symbol)
     return bool(a and a["category"] == "crypto")
 
 
 def crypto_symbols() -> list[str]:
+    if _LIVE_PROVIDER is not None:
+        return _LIVE_PROVIDER.crypto_symbols()
     return [a["symbol"] for a in _ASSETS if a["category"] == "crypto"]
+
+
+def quotes(symbols: list[str]) -> list[dict]:
+    """Current price/change rows for a list of symbols."""
+    if _LIVE_PROVIDER is not None:
+        return _LIVE_PROVIDER.quotes(symbols)
+    out = []
+    for symbol in symbols:
+        asset = _BY_SYMBOL.get(symbol)
+        if asset is None:
+            continue
+        out.append(
+            {
+                "symbol": asset["symbol"],
+                "priceUsdt": asset["priceUsdt"],
+                "change24h": asset["change24h"],
+            }
+        )
+    return out
 
 
 def cycle(now: float | None = None) -> dict:
@@ -98,6 +136,8 @@ def cycle(now: float | None = None) -> dict:
 
 
 def overview() -> dict:
+    if _LIVE_PROVIDER is not None:
+        return _LIVE_PROVIDER.overview()
     return {
         "marketCapUsd": 2.74e12,
         "volume24hUsd": 98.2e9,
@@ -109,6 +149,8 @@ def overview() -> dict:
 
 
 def stories() -> list[dict]:
+    if _LIVE_PROVIDER is not None:
+        return _LIVE_PROVIDER.stories()
     return [
         {"id": "s1", "title": "Regulators in several countries publish new guidance on token listings", "source": "Global news", "minutesAgo": 180, "coin": "BTC", "sentiment": "negative"},
         {"id": "s2", "title": "Exchange report: spot volume on SOL climbs while BTC inflows stay flat", "source": "Exchange report", "minutesAgo": 60, "coin": "SOL", "sentiment": "positive"},
@@ -118,6 +160,8 @@ def stories() -> list[dict]:
 
 
 def order_book(symbol: str) -> dict | None:
+    if _LIVE_PROVIDER is not None:
+        return _LIVE_PROVIDER.order_book(symbol)
     a = _BY_SYMBOL.get(symbol)
     if not a or a["category"] != "crypto":
         return None
