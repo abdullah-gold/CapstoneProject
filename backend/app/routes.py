@@ -1,13 +1,12 @@
 import re
-import sqlite3
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Header, Path, Query, Request
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 from . import accounts, assistant, community, forecast, live, market, sentiment, tokens, trading
+from .db import Connection, connect
 from .errors import ApiError
-from .db import connect
 
 router = APIRouter(prefix="/v1")
 
@@ -19,14 +18,14 @@ SIGN_IN = "Please sign in again."
 
 # ---------- dependencies ----------
 def get_conn(request: Request):
-    conn = connect(request.app.state.settings.database_path)
+    conn = connect(request.app.state.settings.database_target)
     try:
         yield conn
     finally:
         conn.close()
 
 
-Conn = Annotated[sqlite3.Connection, Depends(get_conn)]
+Conn = Annotated[Connection, Depends(get_conn)]
 
 
 def current_user(request: Request, conn: Conn, authorization: Annotated[str | None, Header()] = None) -> dict:

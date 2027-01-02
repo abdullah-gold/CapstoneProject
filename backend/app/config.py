@@ -8,10 +8,12 @@ class Settings:
     env: str = "development"
     secret_key: str = ""
     database_path: str = "cryptoverse.db"
+    database_url: str = ""
     data_source: str = "demo"
     allow_demo_data: bool = False
     seed_demo_content: bool = True
     token_ttl_hours: int = 24 * 7
+    ws_price_interval_seconds: float = 5.0
     cors_origins: tuple[str, ...] = ()
 
     @staticmethod
@@ -21,14 +23,21 @@ class Settings:
         if not key and env != "production":
             key = secrets.token_urlsafe(32)  # tokens stop working after a restart
         flag = lambda name, default: os.environ.get(name, default).strip().lower() in ("1", "true", "yes")  # noqa: E731
+        interval_raw = os.environ.get("WS_PRICE_INTERVAL_SECONDS", "5")
+        try:
+            interval = float(interval_raw)
+        except ValueError as exc:
+            raise RuntimeError("WS_PRICE_INTERVAL_SECONDS must be a number.") from exc
         return Settings(
             env=env,
             secret_key=key,
             database_path=os.environ.get("DATABASE_PATH", "cryptoverse.db"),
+            database_url=os.environ.get("DATABASE_URL", "").strip(),
             data_source=os.environ.get("DATA_SOURCE", "demo"),
             allow_demo_data=flag("ALLOW_DEMO_DATA", "false"),
             seed_demo_content=flag("SEED_DEMO_CONTENT", "true" if env != "production" else "false"),
             token_ttl_hours=int(os.environ.get("TOKEN_TTL_HOURS", str(24 * 7))),
+            ws_price_interval_seconds=interval,
             cors_origins=tuple(o.strip() for o in os.environ.get("CORS_ORIGINS", "").split(",") if o.strip()),
         )
 
@@ -36,9 +45,17 @@ class Settings:
     def production(self) -> bool:
         return self.env == "production"
 
+    @property
+    def database_target(self) -> str:
+        return self.database_url or self.database_path
+
     def validate(self) -> None:
         if self.env not in ("development", "test", "production"):
             raise RuntimeError("APP_ENV must be development, test or production.")
+        if self.database_url and not self.database_url.startswith(("postgresql://", "postgres://")):
+            raise RuntimeError("DATABASE_URL must be a postgresql:// or postgres:// URL.")
+        if not 0.1 <= self.ws_price_interval_seconds <= 3600:
+            raise RuntimeError("WS_PRICE_INTERVAL_SECONDS must be between 0.1 and 3600.")
         if self.data_source not in ("demo", "live"):
             raise RuntimeError("DATA_SOURCE must be demo or live.")
         if self.data_source == "live":

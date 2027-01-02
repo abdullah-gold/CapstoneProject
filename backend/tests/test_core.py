@@ -65,7 +65,7 @@ class AccountTests(DbCase, unittest.TestCase):
     def test_new_account_starts_with_paper_money_only(self):
         u = self.user()
         acc = trading.account(self.conn, u["id"])
-        self.assertEqual(acc["wallets"]["spot"], [{"asset": "BDT", "amount": trading.STARTING_BDT}])
+        self.assertEqual(acc["wallets"]["spot"], [{"asset": "USDT", "amount": trading.STARTING_USDT}])
         self.assertEqual(acc["wallets"]["funding"], [])
 
 
@@ -75,23 +75,23 @@ class TradingTests(DbCase, unittest.TestCase):
 
     def test_market_buy_and_sell_move_money_with_fee(self):
         uid = self.user()["id"]
-        price = market.asset_by_symbol("BTC")["priceBdt"]
+        price = market.asset_by_symbol("BTC")["priceUsdt"]
         o = trading.place_order(self.conn, uid, "BTC", "buy", "market", 0.01)
         self.assertEqual(o["status"], "filled")
         fee, total = trading.order_cost("buy", 0.01, price)
-        self.assertAlmostEqual(self.spot(uid, "BDT"), trading.STARTING_BDT - total, places=4)
+        self.assertAlmostEqual(self.spot(uid, "USDT"), trading.STARTING_USDT - total, places=4)
         self.assertAlmostEqual(self.spot(uid, "BTC"), 0.01)
-        self.assertAlmostEqual(o["feeBdt"], fee, places=6)
+        self.assertAlmostEqual(o["feeUsdt"], fee, places=6)
         trading.place_order(self.conn, uid, "BTC", "sell", "market", 0.01)
         self.assertAlmostEqual(self.spot(uid, "BTC"), 0.0)
-        self.assertLess(self.spot(uid, "BDT"), trading.STARTING_BDT)  # fees cost money
+        self.assertLess(self.spot(uid, "USDT"), trading.STARTING_USDT)  # fees cost money
 
     def test_not_enough_funds_changes_nothing(self):
         uid = self.user()["id"]
         before = trading.account(self.conn, uid)
         with self.assertRaises(ApiError) as e:
             trading.place_order(self.conn, uid, "BTC", "buy", "market", 100)
-        self.assertIn("Not enough BDT", e.exception.detail)
+        self.assertIn("Not enough USDT", e.exception.detail)
         with self.assertRaises(ApiError):
             trading.place_order(self.conn, uid, "BTC", "sell", "market", 1)
         self.assertEqual(trading.account(self.conn, uid), before)
@@ -99,20 +99,20 @@ class TradingTests(DbCase, unittest.TestCase):
 
     def test_waiting_limit_order_reserves_and_cancel_refunds(self):
         uid = self.user()["id"]
-        o = trading.place_order(self.conn, uid, "BTC", "buy", "limit", 0.001, price=1_000_000)
+        o = trading.place_order(self.conn, uid, "BTC", "buy", "limit", 0.001, price=1_000)
         self.assertEqual(o["status"], "open")
-        reserved = 0.001 * 1_000_000 * (1 + trading.FEE_RATE)
-        self.assertAlmostEqual(self.spot(uid, "BDT"), trading.STARTING_BDT - reserved, places=4)
-        self.assertAlmostEqual(trading.portfolio(self.conn, uid)["balanceBdt"], trading.STARTING_BDT, places=2)
+        reserved = 0.001 * 1_000 * (1 + trading.FEE_RATE)
+        self.assertAlmostEqual(self.spot(uid, "USDT"), trading.STARTING_USDT - reserved, places=4)
+        self.assertAlmostEqual(trading.portfolio(self.conn, uid)["balanceUsdt"], trading.STARTING_USDT, places=2)
         c = trading.cancel_order(self.conn, uid, int(o["id"].split("-")[1]))
         self.assertEqual(c["status"], "cancelled")
-        self.assertAlmostEqual(self.spot(uid, "BDT"), trading.STARTING_BDT, places=4)
+        self.assertAlmostEqual(self.spot(uid, "USDT"), trading.STARTING_USDT, places=4)
         with self.assertRaises(ApiError):  # cannot cancel twice
             trading.cancel_order(self.conn, uid, 1)
 
     def test_orders_belong_to_their_owner(self):
         a, b = self.user()["id"], self.user("Bee", "b@example.com")["id"]
-        trading.place_order(self.conn, a, "BTC", "buy", "limit", 0.001, price=1_000_000)
+        trading.place_order(self.conn, a, "BTC", "buy", "limit", 0.001, price=1_000)
         self.assertEqual(trading.list_orders(self.conn, b), [])
         with self.assertRaises(ApiError):
             trading.cancel_order(self.conn, b, 1)  # b has no order 1
@@ -134,16 +134,16 @@ class TradingTests(DbCase, unittest.TestCase):
     def test_deposit_transfer_convert(self):
         uid = self.user()["id"]
         acc = trading.deposit(self.conn, uid, 5000)
-        self.assertEqual(acc["wallets"]["funding"], [{"asset": "BDT", "amount": 5000}])
+        self.assertEqual(acc["wallets"]["funding"], [{"asset": "USDT", "amount": 5000}])
         with self.assertRaises(ApiError):
-            trading.deposit(self.conn, uid, trading.MAX_DEPOSIT_BDT + 1)
-        acc = trading.transfer(self.conn, uid, "BDT", 1000, "spot", "earn")
-        self.assertEqual(acc["wallets"]["earn"], [{"asset": "BDT", "amount": 1000}])
-        for args in (("BDT", 10**9, "spot", "earn"), ("BDT", 1, "spot", "spot"), ("XXX", 1, "spot", "earn")):
+            trading.deposit(self.conn, uid, trading.MAX_DEPOSIT_USDT + 1)
+        acc = trading.transfer(self.conn, uid, "USDT", 1000, "spot", "earn")
+        self.assertEqual(acc["wallets"]["earn"], [{"asset": "USDT", "amount": 1000}])
+        for args in (("USDT", 10**9, "spot", "earn"), ("USDT", 1, "spot", "spot"), ("XXX", 1, "spot", "earn")):
             with self.assertRaises(ApiError):
                 trading.transfer(self.conn, uid, *args)
-        r = trading.convert(self.conn, uid, "BDT", "ETH", 10000)
-        eth = market.asset_by_symbol("ETH")["priceBdt"]
+        r = trading.convert(self.conn, uid, "USDT", "ETH", 10000)
+        eth = market.asset_by_symbol("ETH")["priceUsdt"]
         self.assertAlmostEqual(r["received"], 10000 * (1 - trading.FEE_RATE) / eth, places=6)
         self.assertAlmostEqual(self.spot(uid, "ETH"), r["received"], places=6)
         with self.assertRaises(ApiError):
@@ -154,7 +154,7 @@ class TradingTests(DbCase, unittest.TestCase):
         trading.place_order(self.conn, uid, "BTC", "buy", "market", 0.01)
         p = trading.portfolio(self.conn, uid)
         self.assertEqual(len(p["series"]), 30)
-        self.assertAlmostEqual(p["series"][-1], p["balanceBdt"], delta=p["balanceBdt"] * 1e-9)
+        self.assertAlmostEqual(p["series"][-1], p["balanceUsdt"], delta=p["balanceUsdt"] * 1e-9)
         self.assertEqual(trading.set_watchlist(self.conn, uid, ["BTC", "ETH", "BTC"]), ["BTC", "ETH"])
         self.assertEqual(trading.get_watchlist(self.conn, uid), ["BTC", "ETH"])
         with self.assertRaises(ApiError):
@@ -164,7 +164,7 @@ class TradingTests(DbCase, unittest.TestCase):
         uid = self.user()["id"]
         before = trading.account(self.conn, uid)
         with self.assertRaises(ApiError):
-            trading.transfer(self.conn, uid, "BDT", 10**9, "spot", "earn")
+            trading.transfer(self.conn, uid, "USDT", 10**9, "spot", "earn")
         self.assertEqual(trading.account(self.conn, uid), before)
 
 
@@ -172,7 +172,7 @@ class MarketResearchTests(unittest.TestCase):
     def test_assets_shape_and_series(self):
         for a in market.assets():
             self.assertEqual(len(a["spark"]), 30)
-            self.assertAlmostEqual(a["spark"][-1], a["priceBdt"], delta=a["priceBdt"] * 1e-9)
+            self.assertAlmostEqual(a["spark"][-1], a["priceUsdt"], delta=a["priceUsdt"] * 1e-9)
             self.assertIn(a["category"], ("crypto", "stock", "commodity"))
         self.assertEqual({a["symbol"] for a in market.assets() if a.get("isNew")}, {"NEWX", "PEPE2", "NOVA", "ORBX"})
 
@@ -203,7 +203,7 @@ class MarketResearchTests(unittest.TestCase):
     def test_order_book(self):
         b = market.order_book("BTC")
         self.assertEqual((len(b["bids"]), len(b["asks"])), (8, 8))
-        price = market.asset_by_symbol("BTC")["priceBdt"]
+        price = market.asset_by_symbol("BTC")["priceUsdt"]
         self.assertTrue(all(x["price"] < price for x in b["bids"]) and all(x["price"] > price for x in b["asks"]))
         self.assertIsNone(market.order_book("GOLD"))
 

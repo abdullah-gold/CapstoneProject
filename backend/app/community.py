@@ -1,8 +1,7 @@
 import re
-import sqlite3
 
 from . import market, sentiment
-from .db import tx
+from .db import Connection, IntegrityError, tx
 from .errors import ApiError
 from .util import minutes_ago_iso, now_iso
 
@@ -11,7 +10,7 @@ POSTS_PER_MINUTE = 5
 _TIER_LABEL = {1: "Exchange", 2: "Analyst", 3: "Community"}
 
 
-def _post(r: sqlite3.Row, uid: int) -> dict:
+def _post(r: dict, uid: int) -> dict:
     d = {
         "id": f"p{r['id']}",
         "handle": r["handle"],
@@ -36,7 +35,7 @@ _SELECT = (
 )
 
 
-def feed(conn: sqlite3.Connection, uid: int) -> list[dict]:
+def feed(conn: Connection, uid: int) -> list[dict]:
     rows = conn.execute(_SELECT + "ORDER BY p.created_at DESC, p.id DESC LIMIT 200", (uid,)).fetchall()
     return [_post(r, uid) for r in rows]
 
@@ -48,7 +47,7 @@ def _post_id(post_id: str) -> int:
     return int(m.group(1))
 
 
-def create_post(conn: sqlite3.Connection, uid: int, name: str, body: str, coin: str | None) -> dict:
+def create_post(conn: Connection, uid: int, name: str, body: str, coin: str | None) -> dict:
     text = body.strip()
     if not 1 <= len(text) <= MAX_POST:
         raise ApiError(422, f"Write a message between 1 and {MAX_POST} characters.")
@@ -62,17 +61,17 @@ def create_post(conn: sqlite3.Connection, uid: int, name: str, body: str, coin: 
     handle = "@" + (re.sub(r"[^a-z0-9]+", "", name.lower()) or "member")
     senti, flagged = sentiment.classify(text)
     with tx(conn):
-        cur = conn.execute(
+        created = conn.execute(
             "INSERT INTO posts(user_id, handle, tier, is_bot, body, coin, sentiment, flagged, base_likes, created_at) "
-            "VALUES(?,?,3,0,?,?,?,?,0,?)",
+            "VALUES(?,?,3,0,?,?,?,?,0,?) RETURNING id",
             (uid, handle, text, coin or None, senti, int(flagged), now_iso()),
-        )
-        pid = cur.lastrowid
+        ).fetchone()
+        pid = int(created["id"])
     row = conn.execute(_SELECT + "WHERE p.id = ?", (uid, pid)).fetchone()
     return _post(row, uid)
 
 
-def toggle_like(conn: sqlite3.Connection, uid: int, post_id: str) -> dict:
+def toggle_like(conn: Connection, uid: int, post_id: str) -> dict:
     pid = _post_id(post_id)
     with tx(conn):
         if not conn.execute("SELECT 1 FROM posts WHERE id=?", (pid,)).fetchone():
@@ -84,9 +83,11 @@ def toggle_like(conn: sqlite3.Connection, uid: int, post_id: str) -> dict:
     return _post(conn.execute(_SELECT + "WHERE p.id = ?", (uid, pid)).fetchone(), uid)
 
 
-def _poll(conn: sqlite3.Connection, poll_id: str, uid: int) -> dict:
+def _poll(conn: Connection, poll_id: str, uid: int) -> dict:
     p = conn.execute("SELECT * FROM polls WHERE id=?", (poll_id,)).fetchone()
-    options = conn.execute("SELECT id, label, votes FROM poll_options WHERE poll_id=? ORDER BY rowid", (poll_id,)).fetchall()
+    options = conn.execute(
+        "SELECT id, label, votes FROM poll_options WHERE poll_id=? ORDER BY position, id", (poll_id,)
+    ).fetchall()
     mine = conn.execute("SELECT option_id FROM poll_votes WHERE poll_id=? AND user_id=?", (poll_id, uid)).fetchone()
     d = {
         "id": p["id"],
@@ -98,23 +99,26 @@ def _poll(conn: sqlite3.Connection, poll_id: str, uid: int) -> dict:
     return d
 
 
-def polls(conn: sqlite3.Connection, uid: int) -> list[dict]:
-    return [_poll(conn, r["id"], uid) for r in conn.execute("SELECT id FROM polls ORDER BY rowid").fetchall()]
+def polls(conn: Connection, uid: int) -> list[dict]:
+    return [
+        _poll(conn, r["id"], uid)
+        for r in conn.execute("SELECT id FROM polls ORDER BY position, id").fetchall()
+    ]
 
 
-def vote(conn: sqlite3.Connection, uid: int, poll_id: str, option_id: str) -> dict:
+def vote(conn: Connection, uid: int, poll_id: str, option_id: str) -> dict:
     with tx(conn):
         if not conn.execute("SELECT 1 FROM poll_options WHERE poll_id=? AND id=?", (poll_id, option_id)).fetchone():
             raise ApiError(404, "This poll option does not exist.")
         try:
             conn.execute("INSERT INTO poll_votes(poll_id, user_id, option_id) VALUES(?,?,?)", (poll_id, uid, option_id))
-        except sqlite3.IntegrityError:
+        except IntegrityError:
             raise ApiError(409, "You already voted in this poll.") from None
         conn.execute("UPDATE poll_options SET votes = votes + 1 WHERE poll_id=? AND id=?", (poll_id, option_id))
     return _poll(conn, poll_id, uid)
 
 
-def seed(conn: sqlite3.Connection) -> None:
+def seed(conn: Connection) -> None:
     """Sample posts and polls for demos. Not for production."""
     with tx(conn):
         if not conn.execute("SELECT 1 FROM posts LIMIT 1").fetchone():
@@ -136,7 +140,13 @@ def seed(conn: sqlite3.Connection) -> None:
                 "poll1": ("Where will Bitcoin close this week?", [("up", "Higher", 12), ("down", "Lower", 7), ("flat", "About the same", 5)]),
                 "poll2": ("What should we cover next?", [("sent", "Reading sentiment", 9), ("stable", "Stablecoins", 6), ("wallet", "Wallet safety", 11)]),
             }
-            for pid, (question, options) in data.items():
-                conn.execute("INSERT INTO polls(id, question) VALUES(?,?)", (pid, question))
-                for oid, label, votes in options:
-                    conn.execute("INSERT INTO poll_options(poll_id, id, label, votes) VALUES(?,?,?,?)", (pid, oid, label, votes))
+            for poll_pos, (pid, (question, options)) in enumerate(data.items(), start=1):
+                conn.execute(
+                    "INSERT INTO polls(id, question, position) VALUES(?,?,?)",
+                    (pid, question, poll_pos),
+                )
+                for option_pos, (oid, label, votes) in enumerate(options, start=1):
+                    conn.execute(
+                        "INSERT INTO poll_options(poll_id, id, label, votes, position) VALUES(?,?,?,?,?)",
+                        (pid, oid, label, votes, option_pos),
+                    )

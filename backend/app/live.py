@@ -1,8 +1,7 @@
 import re
-import sqlite3
 from urllib.parse import urlsplit
 
-from .db import tx
+from .db import Connection, tx
 from .errors import ApiError
 from .util import now_iso
 
@@ -29,17 +28,17 @@ def parse_stream_url(raw: str) -> tuple[str, str] | None:
     return None
 
 
-def _stream(r: sqlite3.Row) -> dict:
+def _stream(r: dict) -> dict:
     # Live status and viewer counts must come from the platform APIs. Until that is built,
     # status is unknown (null) and no viewer count is sent.
     return {"id": f"s{r['id']}", "platform": r["platform"], "title": r["title"], "url": r["url"], "live": None, "mine": True}
 
 
-def list_streams(conn: sqlite3.Connection, uid: int) -> list[dict]:
+def list_streams(conn: Connection, uid: int) -> list[dict]:
     return [_stream(r) for r in conn.execute("SELECT * FROM streams WHERE user_id=? ORDER BY id DESC", (uid,))]
 
 
-def add_stream(conn: sqlite3.Connection, uid: int, url: str, title: str | None) -> dict:
+def add_stream(conn: Connection, uid: int, url: str, title: str | None) -> dict:
     parsed = parse_stream_url(url)
     if not parsed:
         raise ApiError(422, BAD_URL)
@@ -47,15 +46,15 @@ def add_stream(conn: sqlite3.Connection, uid: int, url: str, title: str | None) 
     with tx(conn):
         if conn.execute("SELECT COUNT(*) AS c FROM streams WHERE user_id=?", (uid,)).fetchone()["c"] >= MAX_STREAMS:
             raise ApiError(422, f"You can keep up to {MAX_STREAMS} stream links.")
-        cur = conn.execute(
-            "INSERT INTO streams(user_id, platform, title, url, created_at) VALUES(?,?,?,?,?)",
+        row = conn.execute(
+            "INSERT INTO streams(user_id, platform, title, url, created_at) VALUES(?,?,?,?,?) RETURNING id",
             (uid, platform, (title or "").strip()[:80] or f"{platform} stream", clean, now_iso()),
-        )
-        sid = cur.lastrowid
+        ).fetchone()
+        sid = int(row["id"])
     return _stream(conn.execute("SELECT * FROM streams WHERE id=?", (sid,)).fetchone())
 
 
-def remove_stream(conn: sqlite3.Connection, uid: int, stream_id: str) -> dict:
+def remove_stream(conn: Connection, uid: int, stream_id: str) -> dict:
     m = re.fullmatch(r"s(\d{1,12})", stream_id)
     if not m:
         raise ApiError(404, "This stream link does not exist.")

@@ -1,8 +1,13 @@
 # CryptoVerse API
 
-FastAPI backend for the CryptoVerse web app (`cryptoverse-web`). Python 3.11+. Storage is SQLite through the standard library. Dependencies: FastAPI, uvicorn, PyJWT.
+FastAPI backend for the CryptoVerse web app (`cryptoverse-web`). Python 3.11+.
+Storage is PostgreSQL/TimescaleDB via `DATABASE_URL`, with SQLite as the
+local/test fallback (`DATABASE_PATH`). Dependencies: FastAPI, uvicorn, PyJWT
+and psycopg.
 
 ## Run
+
+Quick local start (SQLite, created on first run):
 
 ```
 python -m venv .venv && source .venv/bin/activate
@@ -11,21 +16,49 @@ cp .env.example .env          # set SECRET_KEY for anything beyond a quick local
 uvicorn app.main:create_app --factory --port 8000 --env-file .env
 ```
 
-Docs for developers: http://localhost:8000/docs (disabled in production). Health check: `/health`.
-
-Tests:
+PostgreSQL/TimescaleDB start (optional `compose.yaml`, or use your own server):
 
 ```
-python -m unittest tests.test_core -v     # 29 tests, standard library only
+# put POSTGRES_PASSWORD in .env (never commit secrets)
+docker compose up -d
+# in .env: DATABASE_URL=postgresql://cryptoverse:<password>@localhost:5432/cryptoverse
+uvicorn app.main:create_app --factory --port 8000 --env-file .env
+```
+
+The app applies versioned SQL migrations from `backend/migrations/` on startup
+(`schema_migrations` records applied versions). On PostgreSQL, the optional
+`price_ticks` table is created normally and converted to a TimescaleDB
+hypertable automatically when the `timescaledb` extension is available; plain
+PostgreSQL works without the extension.
+
+Docs for developers: http://localhost:8000/docs (disabled in production). Health
+check: `/health` (includes `database` and `timescale` metadata). Tests:
+
+```
+python -m unittest tests.test_core -v        # 29 tests, standard library only
 pip install -r requirements-dev.txt
-python -m unittest tests.test_http -v     # HTTP level, needs fastapi and httpx
+python -m unittest tests.test_http -v        # HTTP level, needs fastapi and httpx
+python -m unittest tests.test_phase7 -v      # Phase 7 DB/WebSocket/auth/trading checks
+
+# Optional PostgreSQL integration run against a disposable database whose name contains "test":
+TEST_DATABASE_URL=postgresql://user:pass@localhost:5432/cryptoverse_test \
+  python -m unittest tests.test_phase7 -v
 ```
+
+The PostgreSQL tests reset the public schema of the test database before each
+test, so they refuse any database whose name does not contain `test`.
 
 ## What is real and what is demo
 
-Real: accounts (scrypt password hashes, signed tokens), wallets, orders, reserved funds, convert, deposits, watchlists, community posts, likes, polls, stream links, per-user data separation, rate limits, validation.
+Real: accounts (scrypt password hashes, signed tokens), wallets, orders,
+reserved funds, convert, deposits, watchlists, community posts, likes, polls,
+stream links, per-user data separation, rate limits, validation, PostgreSQL/
+SQLite migrations and the WebSocket price transport.
 
-Demo (simulated, labelled in the web app): market prices, order book, news, forecasts and their metrics, sentiment, spam and bot rules, the assistant, seeded community posts and polls. Replace these modules with your real pipeline and keep the return shapes:
+Demo (simulated, labelled in the web app and in WebSocket messages): market
+prices, order book, news, forecasts and their metrics, sentiment, spam and bot
+rules, the assistant, seeded community posts and polls. Replace these modules
+with your real pipeline and keep the return shapes:
 
 | Module | Replace with |
 |---|---|
@@ -39,10 +72,57 @@ Production guard: with `APP_ENV=production` the API refuses to start without a s
 
 ## Endpoints
 
-Public: `GET /v1/markets/assets`, `/v1/markets/overview`, `/v1/news/top`, `/v1/trading/orderbook/{symbol}`, `POST /v1/auth/register`, `POST /v1/auth/login`.
+Public: `GET /v1/markets/assets`, `/v1/markets/overview`, `/v1/news/top`, `/v1/trading/orderbook/{symbol}`, `POST /v1/auth/register`, `POST /v1/auth/login`, `WS /v1/ws/prices`.
+
 Signed in (`Authorization: Bearer <token>`): `GET /v1/auth/me`, `/v1/forecast/{symbol}?horizon=4h|1d|7d`, `/v1/sentiment/{symbol}`, `/v1/portfolio`, `GET`/`PUT /v1/watchlist`, `/v1/trading/account`, `GET`/`POST /v1/trading/orders`, `DELETE /v1/trading/orders/{id}`, `POST /v1/wallet/deposit|transfer|convert`, `GET`/`POST /v1/community/posts`, `POST /v1/community/posts/{id}/like`, `GET /v1/community/polls`, `POST /v1/community/polls/{id}/vote`, `POST /v1/assistant/chat`, `GET`/`POST /v1/live/streams`, `DELETE /v1/live/streams/{id}`.
 
 Errors always look like `{"detail": "plain text"}`. JSON field names are camelCase and match the web app types.
+
+### WebSocket prices
+
+Connect to `/v1/ws/prices?symbols=BTC,ETH` (symbols optional; defaults to the
+configured crypto assets; up to 50). The server accepts the connection, sends a
+price snapshot immediately and then one update every
+`WS_PRICE_INTERVAL_SECONDS` (default 5 seconds). Messages are JSON:
+
+```json
+{
+  "type": "prices",
+  "source": "demo",
+  "demo": true,
+  "updatedAt": "2027-01-02T05:00:00.000Z",
+  "prices": [{"symbol": "BTC", "priceUsdt": 76056, "change24h": 0.58}]
+}
+```
+
+The stream is public and read-only. `source`/`demo` always identify whether
+prices come from the demo provider or a real provider. Unknown or invalid
+symbols return an `error` message and close with code `1008`. Clients may send
+`{"type":"ping"}` (receives `pong`) or `{"type":"subscribe","symbols":["SOL"]}`
+(receives a fresh snapshot for the new selection). The current demo provider
+returns static labelled prices; it does not invent live movements. The
+transport is ready for a real `DATA_SOURCE=live` price provider later.
+
+## Phase 7 app-layer notes
+
+- `app/db.py` keeps one SQL parameter style (`?` placeholders) and translates
+  it for psycopg. Migrations live in `migrations/sqlite/001_init.sql` and
+  `migrations/postgres/001_init.sql`; `migrations/postgres/002_timescale.sql`
+  adds `price_ticks`.
+- SQLite databases from earlier versions are upgraded in place (legacy
+  `fee_bdt` column renamed to `fee_usdt`, poll ordering columns added).
+- Auth, paper trading, orders, wallets, community and live-stream logic now
+  run on both SQLite and PostgreSQL. Paper amounts are USDT with `feeUsdt` in
+  responses, matching the frontend types. Writes that check balances lock the
+  user row on PostgreSQL (`SELECT ... FOR UPDATE`) so concurrent orders cannot
+  overspend.
+- Tested locally against PostgreSQL 18 (database migrations, auth, paper
+  trading, community, HTTP/WebSocket). Docker and the TimescaleDB extension
+  are not installed in this environment, so the compose service and
+  hypertable conversion were not exercised at runtime; `price_ticks` is
+  created as a normal PostgreSQL table and the app runs without the extension.
+- `compose.yaml` uses `timescale/timescaledb:latest-pg16`; pull/run it with
+  Docker separately if you want to verify the TimescaleDB extension path.
 
 ## Security notes
 
@@ -52,4 +132,5 @@ Errors always look like `{"detail": "plain text"}`. JSON field names are camelCa
 - The rate limiter lives in memory, so it works for one process only. With several workers or servers, use Redis or the reverse proxy.
 - The visitor address comes from `X-Forwarded-For`. The web app forwards it. Start uvicorn with `--proxy-headers --forwarded-allow-ips=<web server address>` so the header is trusted only from that server.
 - Paper money uses floats rounded to 8 decimals. A real-money system must use decimals or integer minor units, an audit log, and idempotency keys.
-- Not included yet: email verification, password reset, token revocation (tokens last `TOKEN_TTL_HOURS`), HTTPS (use a reverse proxy), request size limits at the proxy, backups, migrations (the schema is created if missing).
+- Database credentials belong in `.env` only (`DATABASE_URL` / `POSTGRES_PASSWORD`); never commit them. The app exposes only `/health` database type/extension metadata, not connection details.
+- Not included yet: email verification, password reset, token revocation (tokens last `TOKEN_TTL_HOURS`), HTTPS (use a reverse proxy), request size limits at the proxy, backups, and TimescaleDB-specific retention/compression policies.

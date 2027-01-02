@@ -5,7 +5,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-from . import community, db
+from . import community, db, ws
 from .config import Settings
 from .errors import ApiError
 from .ratelimit import RateLimiter
@@ -27,9 +27,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.settings = settings
     app.state.limiter = RateLimiter()
 
-    db.init(settings.database_path)
+    app.state.database = db.init(settings.database_target)
     if settings.seed_demo_content:
-        conn = db.connect(settings.database_path)
+        conn = db.connect(settings.database_target)
         try:
             community.seed(conn)
         finally:
@@ -64,7 +64,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get("/health")
     def health():
-        return {"status": "ok", "dataSource": settings.data_source, "env": settings.env}
+        info = app.state.database
+        return {
+            "status": "ok",
+            "dataSource": settings.data_source,
+            "env": settings.env,
+            "database": info.dialect,
+            "timescale": info.timescale,
+        }
 
     app.include_router(router)
+    app.include_router(ws.router)
     return app

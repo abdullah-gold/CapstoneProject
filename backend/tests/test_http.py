@@ -67,10 +67,10 @@ class HttpTests(unittest.TestCase):
         self.assertNotIn("price", r.json())  # omitted, not null
         acc = self.client.get("/v1/trading/account", headers=h).json()
         self.assertIn("feeRate", acc)
-        r = self.client.post("/v1/wallet/transfer", headers=h, json={"asset": "BDT", "amount": 1000, "from": "spot", "to": "earn"})
+        r = self.client.post("/v1/wallet/transfer", headers=h, json={"asset": "USDT", "amount": 1000, "from": "spot", "to": "earn"})
         self.assertEqual(r.json()["wallets"]["earn"][0]["amount"], 1000)
-        r = self.client.post("/v1/wallet/convert", headers=h, json={"from": "BDT", "to": "ETH", "amount": 10000})
-        self.assertEqual(set(r.json()), {"received", "feeBdt"})
+        r = self.client.post("/v1/wallet/convert", headers=h, json={"from": "USDT", "to": "ETH", "amount": 10000})
+        self.assertEqual(set(r.json()), {"received", "feeUsdt"})
         r = self.client.post("/v1/trading/orders", headers=h, json={"symbol": "BTC", "side": "buy", "type": "market", "amount": 100})
         self.assertEqual(r.status_code, 422)
         self.assertIsInstance(r.json()["detail"], str)
@@ -83,7 +83,7 @@ class HttpTests(unittest.TestCase):
 
     def test_users_cannot_see_each_others_data(self):
         a, b = self.signup("a@example.com"), self.signup("b@example.com")
-        self.client.post("/v1/trading/orders", headers=a, json={"symbol": "BTC", "side": "buy", "type": "limit", "amount": 0.001, "price": 1000000})
+        self.client.post("/v1/trading/orders", headers=a, json={"symbol": "BTC", "side": "buy", "type": "limit", "amount": 0.001, "price": 1000})
         self.assertEqual(self.client.get("/v1/trading/orders", headers=b).json(), [])
         self.assertEqual(self.client.delete("/v1/trading/orders/ORD-0001", headers=b).status_code, 404)
         s = self.client.post("/v1/live/streams", headers=a, json={"url": "https://t.me/x"}).json()

@@ -1,0 +1,24 @@
+# Optional PostgreSQL/TimescaleDB service for the Phase 7 app layer.
+# Put POSTGRES_PASSWORD in backend/.env (never commit secrets), then:
+#   docker compose up -d
+#   DATABASE_URL=postgresql://cryptoverse:<password>@localhost:5432/cryptoverse \
+#     uvicorn app.main:create_app --factory --port 8000 --env-file .env
+services:
+  db:
+    image: timescale/timescaledb:latest-pg16
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-cryptoverse}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in backend/.env}
+      POSTGRES_DB: ${POSTGRES_DB:-cryptoverse}
+    ports:
+      - "5432:5432"
+    volumes:
+      - timescale-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-cryptoverse} -d ${POSTGRES_DB:-cryptoverse}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+volumes:
+  timescale-data:
