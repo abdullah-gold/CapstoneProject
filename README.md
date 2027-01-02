@@ -26,4 +26,16 @@ CryptoVerse is a cryptocurrency dashboard and research project with a Next.js fr
 
 For live mode, set `NEXT_PUBLIC_DATA_MODE=live` and `NEXT_PUBLIC_API_BASE_URL=http://localhost:8000` in `frontend/.env.local`.
 
+## Continuous integration
+
+`.github/workflows/ci.yml` runs on push and pull request:
+
+- research: `uv sync` with dev/ml/dl/api extras, then `make lint` and `make test`
+  from `research/`.
+- backend: unit/HTTP/WebSocket tests against SQLite, plus a separate PostgreSQL
+  16 service job that runs the Phase 7 database/migration tests with
+  `TEST_DATABASE_URL`.
+
+Frontend checks are intentionally not part of this workflow yet.
+
 See the READMEs in `frontend/` and `backend/` for more details.

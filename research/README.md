@@ -103,6 +103,10 @@ make test
 make lint
 ```
 
+CI (`.github/workflows/ci.yml`) installs the locked environment with
+`uv sync --frozen --extra dev --extra ml --extra dl --extra api` and runs
+`make lint` and `make test`.
+
 Core dependencies include pandas, NumPy, DuckDB, PyArrow and scikit-learn for
 the filtering/bot model. Extras: `--extra ml` (XGBoost, statsmodels),
 `--extra dl` (PyTorch for LSTM/GRU/Transformer and transformers for FinBERT),
