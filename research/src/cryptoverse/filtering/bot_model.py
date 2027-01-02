@@ -142,7 +142,7 @@ def extract_bot_features(posts: pd.DataFrame) -> pd.DataFrame:
     return features[list(BOT_FEATURE_COLUMNS)].astype(float)
 
 
-def _resolve_labels(labelled: pd.DataFrame) -> tuple[pd.Series, float | None]:
+def resolve_bot_labels(labelled: pd.DataFrame) -> tuple[pd.Series, float | None]:
     has_annotators = {"annotator_1", "annotator_2"} <= set(labelled.columns)
     labels: pd.Series | None = None
     if "label" in labelled.columns:
@@ -248,7 +248,7 @@ def fit_bot_model(
     if not 0.0 < float(test_size) < 1.0:
         raise ValueError("test_size must be in (0, 1)")
     frame = labelled.copy()
-    labels, annotator_kappa = _resolve_labels(frame)
+    labels, annotator_kappa = resolve_bot_labels(frame)
 
     missing = [name for name in features if name not in frame.columns]
     if missing:

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 import numpy as np
 import pandas as pd
@@ -13,7 +13,11 @@ from ..config import AppConfig
 from ..evaluation.walk_forward import Fold
 from ..regime.regime import RegimeCutoffs, fit_regime, label_regime
 from ..schemas import HourlyFeature
-from ..sentiment.influencer_signal import estimate_beta, influencer_signal
+from ..sentiment.influencer_signal import (
+    estimate_beta,
+    influencer_signal,
+    tune_influencer_hyperparameters,
+)
 from ..sentiment.stream_features import stream_features
 from .settings_abc import validate_setting
 
@@ -201,6 +205,7 @@ def build_feature_table(
         stream_columns.update(_align_stream(stream_frame, market_timestamps, stream))
 
     influencer_rows: list[object]
+    influencer_tuning: dict[str, Any] | None = None
     if config.sources.influencer.enabled:
         if "author_id" not in posts.columns:
             raise ValueError("scored_posts are missing author_id for influencer signal")
@@ -209,18 +214,65 @@ def build_feature_table(
         if "source_type" in influencer_posts.columns:
             accessors.append("source_type")
         influencer_posts = influencer_posts[accessors]
+        default_h = int(config.influencer.response_horizon_hours)
+        default_tau = float(config.influencer.decay_tau_hours)
+        selected_h = default_h
+        selected_tau = default_tau
+        if fold is not None and config.influencer.tune_on_validation:
+            if "target_return" in market.columns:
+                targets = pd.Series(
+                    pd.to_numeric(market["target_return"], errors="coerce")
+                    .astype(float)
+                    .to_numpy(),
+                    index=market_timestamps,
+                )
+            else:
+                targets = pd.Series(np.nan, index=market_timestamps, dtype=float)
+            influencer_tuning = tune_influencer_hyperparameters(
+                influencer_posts,
+                price_frame,
+                fold.train_index,
+                targets,
+                validation_fraction=config.models.validation_fraction,
+                h_grid=config.influencer.response_horizon_grid,
+                tau_grid=config.influencer.decay_tau_grid,
+                lam=config.influencer.beta_shrinkage_lambda,
+                default_h=default_h,
+                default_tau=default_tau,
+            )
+            selected_h = int(influencer_tuning["selected"]["response_horizon_hours"])
+            selected_tau = float(influencer_tuning["selected"]["decay_tau_hours"])
+        else:
+            reason = (
+                "influencer validation tuning disabled in config"
+                if fold is not None
+                else "full-range preview uses configured values (no fold)"
+            )
+            influencer_tuning = {
+                "tuned": False,
+                "reason": reason,
+                "selected": {
+                    "response_horizon_hours": default_h,
+                    "decay_tau_hours": default_tau,
+                },
+                "configured": {
+                    "response_horizon_hours": default_h,
+                    "decay_tau_hours": default_tau,
+                },
+                "changed": False,
+            }
         if beta is None:
             beta = estimate_beta(
                 influencer_posts,
                 price_frame,
                 train_end,
-                config.influencer.response_horizon_hours,
+                selected_h,
                 config.influencer.beta_shrinkage_lambda,
             )
         signal = influencer_signal(
             influencer_posts,
             beta,
-            config.influencer.decay_tau_hours,
+            selected_tau,
             market_timestamps,
         )
         influencer_rows = [float(value) for value in signal.to_numpy()]
@@ -266,6 +318,7 @@ def build_feature_table(
     table.attrs["setting"] = setting
     table.attrs["coin"] = coin
     table.attrs["include_influencer"] = bool(config.sources.influencer.enabled)
+    table.attrs["influencer_tuning"] = influencer_tuning
     return table
 
 

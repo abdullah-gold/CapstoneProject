@@ -61,10 +61,14 @@ sources:
     budget_file: x_budget_usage.json
 
 filtering:
-  tau_age_days: 7
+  tau_age_days: 7 # starting value; tune_thresholds re-selects on each fold's synthetic labels
   tau_followers: 10
   tau_karma: 10 # Reddit crowd stream replaces followers with karma
-  duplicate_cosine_threshold: 0.85
+  duplicate_cosine_threshold: 0.85 # kept fixed (no duplicate-pair labels)
+  tune_thresholds: true
+  tau_age_grid: [1.0, 3.0, 7.0, 14.0, 30.0]
+  tau_followers_grid: [0, 5, 10, 25, 50, 100, 500]
+  tau_karma_grid: [0, 5, 10, 25, 50, 100, 500]
 
 sentiment:
   model_name: ProsusAI/finbert
@@ -72,9 +76,12 @@ sentiment:
   shrinkage_k: 1.0
 
 influencer:
-  response_horizon_hours: 3
+  response_horizon_hours: 3 # starting value; tuned on each fold's validation slice
   decay_tau_hours: 6
   beta_shrinkage_lambda: 5
+  tune_on_validation: true
+  response_horizon_grid: [1, 2, 3, 4, 5, 6]
+  decay_tau_grid: [1.0, 3.0, 6.0, 12.0, 24.0]
   # Budget guard for X. Zero means no reads are allowed until the team sets a budget.
   budget:
     max_reads_per_day: 0

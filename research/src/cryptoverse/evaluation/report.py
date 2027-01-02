@@ -387,6 +387,77 @@ def run_report(run_dir: Path) -> Path:
         )
     else:
         lines.append("- Engagement snapshot limitation: no settings B/C post rows were evaluated in this run.")
+    tuning = metadata.get("tuning", {})
+    filter_tuning = tuning.get("filter_thresholds", {})
+    influencer_tuning = tuning.get("influencer", {})
+    filtering_config = config_snapshot.get("filtering", {})
+    configured_taus = (
+        filtering_config.get("tau_age_days"),
+        filtering_config.get("tau_followers"),
+        filtering_config.get("tau_karma"),
+    )
+    lines.extend(["", "## Tuning provenance", ""])
+    if filter_tuning.get("evaluated"):
+        selections: dict[tuple[Any, ...], int] = {}
+        theta_value = filtering_config.get("duplicate_cosine_threshold")
+        theta_reason = "kept fixed"
+        for item in filter_tuning.get("folds", []):
+            selected = item.get("selected", {})
+            key = (
+                selected.get("tau_age_days"),
+                selected.get("tau_followers"),
+                selected.get("tau_karma"),
+            )
+            selections[key] = selections.get(key, 0) + 1
+            theta = item.get("theta", {})
+            if theta.get("value") is not None:
+                theta_value = theta["value"]
+            if theta.get("reason"):
+                theta_reason = theta["reason"]
+        selection_text = "; ".join(
+            f"age={key[0]}, followers={key[1]}, karma={key[2]} ({count} coin/folds)"
+            for key, count in sorted(selections.items(), key=lambda item: str(item[0]))
+        )
+        lines.append(
+            "- Hard-filter thresholds (tuned on training-fold labels): "
+            f"{selection_text}. Configured starting values: `{configured_taus}`."
+        )
+        lines.append(
+            f"- Duplicate threshold theta: `{theta_value}` ({theta_reason})."
+        )
+    else:
+        lines.append(
+            "- Hard-filter thresholds: no labelled settings B/C folds were evaluated; "
+            f"configured values `{configured_taus}` kept."
+        )
+    if influencer_tuning.get("evaluated"):
+        influencer_selections: dict[tuple[Any, Any], int] = {}
+        for item in influencer_tuning.get("folds", []):
+            selected = item.get("selected", {})
+            key = (
+                selected.get("response_horizon_hours"),
+                selected.get("decay_tau_hours"),
+            )
+            influencer_selections[key] = influencer_selections.get(key, 0) + 1
+        influencer_text = "; ".join(
+            f"h={key[0]}, tau={key[1]} ({count} coin/folds)"
+            for key, count in sorted(influencer_selections.items(), key=lambda item: str(item[0]))
+        )
+        lines.append(
+            "- Influencer h/tau (tuned on validation slice inside each training fold): "
+            f"{influencer_text}."
+        )
+    elif influencer_enabled:
+        lines.append(
+            "- Influencer h/tau: stream enabled but no fold validation tuning payload was recorded."
+        )
+    else:
+        influencer_config = config_snapshot.get("influencer", {})
+        lines.append(
+            "- Influencer h/tau: stream disabled; configured values "
+            f"`h={influencer_config.get('response_horizon_hours')}, "
+            f"tau={influencer_config.get('decay_tau_hours')}` kept."
+        )
     lines.extend(["", "## Forecast metrics (mean ± std over seeds)", ""])
     overall = _metric_table(aggregate, "overall")
     lines.extend(["### Overall", "", _markdown_table(overall), ""])
@@ -612,6 +683,7 @@ def run_report(run_dir: Path) -> Path:
         "has_intervals": bool(not interval_summary.empty),
         "delisted_coins": list(delisted_coins),
         "engagement_snapshot_limitation": engagement_limitations or None,
+        "tuning": tuning or None,
         "artifacts": [
             name
             for name in (

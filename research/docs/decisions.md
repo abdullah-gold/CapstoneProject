@@ -103,7 +103,11 @@ Date: 2027-01-01 (Phase 0, updated for Phases 1-6)
   for X, `karma < tau_karma` for Reddit (Reddit has no follower count). RSS
   news is not account-filtered and missing account fields do not trigger the
   failure condition (`kappa = 1`). Account age uses post publish time, never
-  collection time. Thresholds remain starting placeholders from the prompt.
+  collection time. Configured values are starting points; `tau_age_days`,
+  `tau_followers` and `tau_karma` are tuned on labelled training rows as
+  described under "Tuning provenance" below. `duplicate_cosine_threshold`
+  (`theta`) stays at its configured value because no duplicate-pair annotation
+  exists.
 - **Near-duplicate clustering:** TF-IDF (word 1-2 grams, English stop words)
   cosine similarity `>= duplicate_cosine_threshold` forms connected-component
   clusters; `novelty = 1 / cluster_size`. Clustering is done per
@@ -124,8 +128,9 @@ Date: 2027-01-01 (Phase 0, updated for Phases 1-6)
   columns; `data/labels/bot_labels.csv` is still missing and must be
   hand-labelled. Missing labels fail visibly rather than assuming
   `bot_prob = 0`. Phase 2 fits on the provided labels for pipeline
-  verification; Phase 4/5 must call the same fit inside each walk-forward
-  training fold only.
+  verification; Phase 4/5 call the same fit inside each walk-forward
+  training fold only. Threshold tuning uses only the labels passed to each
+  call, so walk-forward folds tune only on their training-window labels.
 - **FinBERT:** lazy adapter around `ProsusAI/finbert`; no model is downloaded
   or loaded at import time. Inputs are batched (`--extra dl` required for real
   inference; GPU used when available) and scores are cached by `post_id` in
@@ -141,6 +146,49 @@ Date: 2027-01-01 (Phase 0, updated for Phases 1-6)
   back to factor `1`. News trust uses feed tier, crowd trust uses subreddit
   value with default fallback, and influencer trust uses the configured
   default; all values remain placeholders for ablation.
+
+## Tuning provenance
+
+- **Filter thresholds (`tau_age_days`, `tau_followers`, `tau_karma`).**
+  `filtering.tune_thresholds: true` (default) runs
+  `tune_hard_filter_thresholds` before hard filtering on the same labelled
+  rows used to fit the bot model. The objective is the F1 of
+  `kappa == 0` predicting `label == 1` (bot) on those labelled rows; ties
+  prefer higher precision, then specificity, then recall, then thresholds
+  closest to the configured starting values. Candidate grids live in
+  `filtering.tau_age_grid`, `tau_followers_grid` and `tau_karma_grid` and
+  always include the configured values, so tuning cannot select a lower F1
+  than the configured baseline. Missing labels, fewer than four matched
+  labelled rows, or a single labelled class fail visibly. In walk-forward
+  evaluation the tuner receives only training-fold labels, so test labels
+  never influence thresholds. The `tune-thresholds` CLI/Make stage writes
+  `data/results/filter_tuning.json` (including selected and configured
+  metrics) for recording chosen values in `config/config.yaml`; it does not
+  rewrite the commented YAML silently.
+- **Duplicate threshold (`theta`).** Bot labels do not identify near-duplicate
+  post pairs, so there is no defensible labelled objective for tuning
+  `theta`. It remains at the configured value (`0.85`) and every tuning
+  provenance block records `theta.tuned = false` with that reason.
+- **Influencer horizon/decay (`h`, `tau`).** With the influencer stream
+  enabled, `influencer.tune_on_validation: true` (default) grid-searches
+  `influencer.response_horizon_grid` (default `1..6` hours) and
+  `influencer.decay_tau_grid` (default `1, 3, 6, 12, 24` hours) inside each
+  training fold. The fold's chronological training index is split at
+  `models.validation_fraction`: beta is fit only on posts whose response
+  window ended by the fit slice's final bar at candidate `h`, while the
+  trailing validation slice's target returns select `(h, tau)` by highest
+  Pearson correlation between `I_influencer` and next-hour return. Ties
+  prefer values closest to configured starting values. Test targets and
+  prices after the fit slice never enter beta estimation or selection. Fewer
+  than four training bars or missing validation targets fall back to the
+  configured values and record the reason. Full-range preview feature builds
+  (no fold) always use configured values.
+- **Run metadata and report.** Each fold records filter threshold provenance
+  in `bot_stats.threshold_tuning` and influencer tuning in
+  `influencer_tuning`; `run_metadata.json` adds `tuning.filter_thresholds`
+  and `tuning.influencer` with one entry per coin/fold. `report.md` renders a
+  "Tuning provenance" section and `report.json` includes the same metadata.
+  No tuning artifact is claimed as a research result.
 
 ## Assumptions for open inputs (section 20)
 
@@ -308,8 +356,10 @@ Date: 2027-01-01 (Phase 0, updated for Phases 1-6)
   validation slice). XGBoost config now includes `n_estimators` as an upper
   bound (500) with `early_stopping_rounds` deciding the actual tree count.
   SVR uses RBF kernel, standardized inputs, and the configurable small grids
-  `models.svr_c_grid` / `models.svr_epsilon_grid`. `p_up` for SVR is the
-  forecast sign. XGBoost fits both a squared-error regressor and, when both
+  `models.svr_c_grid` / `models.svr_epsilon_grid`. The same chronological
+  validation slice also selects influencer `h`/`tau` on validation correlation
+  (see "Tuning provenance"). `p_up` for SVR is the forecast sign. XGBoost fits
+  both a squared-error regressor and, when both
   training classes exist, a binary logistic classifier; the classifier's
   positive probability is stored as `p_up` (degenerate single-class training
   falls back to the observed base rate).

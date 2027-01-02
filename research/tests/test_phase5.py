@@ -208,12 +208,16 @@ def test_end_to_end_phase5_cli_report_and_ablations(tmp_path: Path) -> None:
     assert "Data limitations and asset universe" in report
     assert "TESTDELIST" in report
     assert "Engagement snapshot limitation" in report
+    assert "Tuning provenance" in report
+    assert "Hard-filter thresholds (tuned on training-fold labels)" in report
+    assert "Duplicate threshold theta" in report
     assert "Backtest" in report
     assert "CredSent-XGB ablation" in report
     assert "Diebold-Mariano" in report
     report_json = json.loads((run_dir / "report.json").read_text(encoding="utf-8"))
     assert report_json["delisted_coins"] == ["TESTDELIST"]
     assert report_json["engagement_snapshot_limitation"]["evaluated"] is True
+    assert report_json["tuning"]["filter_thresholds"]["evaluated"] is True
 
 
 def test_neural_scaler_and_target_stats_use_fit_slice_only() -> None:

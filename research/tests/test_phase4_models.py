@@ -420,6 +420,15 @@ def test_end_to_end_synthetic_xgboost_abc(tmp_path: Path) -> None:
     assert engagement["total_post_rows_checked"] > 0
     assert engagement["fallback_to_one_total"] > 0
     assert "engagement_factor=1" in engagement["rule"]
+    filter_tuning = metadata["tuning"]["filter_thresholds"]
+    assert filter_tuning["evaluated"] is True
+    assert filter_tuning["n_coin_folds"] > 0
+    assert filter_tuning["folds"][0]["selected"] == {
+        "tau_age_days": 7.0,
+        "tau_followers": 10,
+        "tau_karma": 10,
+    }
+    assert filter_tuning["folds"][0]["theta"]["tuned"] is False
     assert set(metric_frame["segment"]) == {"overall", *REGIME_SEGMENTS}
     assert set(metric_frame["setting"]) == {"A", "B", "C"}
     for row in predictions.to_dict("records"):

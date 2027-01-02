@@ -78,7 +78,8 @@ research/
     ingest/     binance.py, storage.py, news.py, social.py, influencers.py,
                 common.py, http.py
     features/   market_features.py, build_table.py, settings_abc.py
-    filtering/  hard_filter.py, dedup.py, bot_model.py, labelling.py, pipeline.py
+    filtering/  hard_filter.py, dedup.py, bot_model.py, labelling.py, tuning.py,
+                pipeline.py
     sentiment/  finbert.py, weights.py, pipeline.py, stream_features.py,
                 influencer_signal.py
     regime/     regime.py
@@ -151,6 +152,7 @@ make export-labels ARGS="--samples 1000"
 # equivalent: .venv/bin/python scripts/export_bot_label_sample.py --samples 1000
 # Fill annotator_1/annotator_2 (or a consensus label) and save as
 # data/labels/bot_labels.csv, then run:
+make tune-thresholds # writes results/filter_tuning.json (theta stays fixed)
 make filter       # writes filtered_posts.parquet and results/bot_metrics.json
 make sentiment    # requires --extra dl; writes scored_posts.parquet
 ```
@@ -186,7 +188,12 @@ required for actual results. You can also run stages against these paths with
 settings are `A`, `B`, `C`; coins default to `data.coins` in the config.
 Filtering, bot model, regime cut-offs and influencer beta are refit per
 training fold; SVR scalers and validation slices never see test rows; ARIMA
-order is selected by AIC on the training fold only.
+order is selected by AIC on the training fold only. Hard-filter thresholds
+(`tau_age_days`, `tau_followers`, `tau_karma`) are tuned on training-fold
+labels only (objective and tie-breaks in `docs/decisions.md`), while `theta`
+stays fixed because no duplicate-pair labels exist. When the influencer stream
+is enabled, `h` and `tau` are grid-searched on the validation slice inside
+each training fold and recorded in run metadata/report tuning provenance.
 
 ```bash
 # Example: BTC, all models, settings A and B (XGBoost/SVR run A and B;
@@ -342,8 +349,12 @@ Response contract:
 - `config/config.yaml` — all parameters (assets, frequency, filtering, regime,
   walk-forward, backtest, model defaults, API rate limit/defaults, source
   retry/rate-limit settings).
-  Starting values are placeholders, not findings; tune only on validation data
-  inside each training fold.
+  Starting values are placeholders, not findings. Hard-filter thresholds are
+  tuned on labelled training rows (walk-forward folds use only their training
+  labels), influencer `h`/`tau` on a validation slice inside each training
+  fold, and the backtest threshold on validation predictions; `theta` remains
+  fixed because duplicate-pair labels are unavailable. Tuning provenance is
+  stored in `run_metadata.json` and rendered in reports.
 - `config/source_trust.yaml` — source trust tiers and approved feed/subreddit
   list. `feeds` is intentionally empty until the team approves real feeds.
 - `config/influencers.yaml` — X influencer inclusion rule and account list
@@ -372,7 +383,8 @@ make lint          # ruff check src tests
 make setup         # uv sync --extra dev --extra ml --extra dl --extra api
 make ingest        # Phase 1-2: Binance + optional news/Reddit/X ingestion
 make features      # Phase 1/3: market features and preview hourly_features
-make export-labels # Phase 2: export bot-labelling sample CSV
+make export-labels  # Phase 2: export bot-labelling sample CSV
+make tune-thresholds # Phase 2: tune filter thresholds on hand labels
 make filter        # Phase 2: hard filter, duplicate clustering, bot model
 make sentiment     # Phase 2: FinBERT and credibility weights
 make train         # Phase 4-5: walk-forward matrix, DL, CredSent-XGB, --ablations

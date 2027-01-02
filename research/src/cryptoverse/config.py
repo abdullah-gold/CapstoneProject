@@ -114,6 +114,30 @@ class FilteringConfig(ConfigModel):
     tau_followers: int = Field(ge=0)
     tau_karma: int = Field(ge=0)
     duplicate_cosine_threshold: UnitInterval
+    tune_thresholds: bool = True
+    tau_age_grid: list[float] = Field(
+        default_factory=lambda: [1.0, 3.0, 7.0, 14.0, 30.0]
+    )
+    tau_followers_grid: list[int] = Field(
+        default_factory=lambda: [0, 5, 10, 25, 50, 100, 500]
+    )
+    tau_karma_grid: list[int] = Field(
+        default_factory=lambda: [0, 5, 10, 25, 50, 100, 500]
+    )
+
+    @field_validator("tau_age_grid")
+    @classmethod
+    def tau_age_grid_nonnegative(cls, values: list[float]) -> list[float]:
+        if not values or any(value < 0 for value in values):
+            raise ValueError("tau_age_grid must contain non-negative values")
+        return values
+
+    @field_validator("tau_followers_grid", "tau_karma_grid")
+    @classmethod
+    def audience_grid_nonnegative(cls, values: list[int]) -> list[int]:
+        if not values or any(value < 0 for value in values):
+            raise ValueError("audience threshold grids must contain non-negative values")
+        return values
 
 
 class SentimentConfig(ConfigModel):
@@ -131,7 +155,28 @@ class InfluencerConfig(ConfigModel):
     response_horizon_hours: PositiveInt
     decay_tau_hours: float = Field(gt=0)
     beta_shrinkage_lambda: float = Field(ge=0)
+    tune_on_validation: bool = True
+    response_horizon_grid: list[int] = Field(
+        default_factory=lambda: [1, 2, 3, 4, 5, 6]
+    )
+    decay_tau_grid: list[float] = Field(
+        default_factory=lambda: [1.0, 3.0, 6.0, 12.0, 24.0]
+    )
     budget: BudgetConfig
+
+    @field_validator("response_horizon_grid")
+    @classmethod
+    def response_horizon_grid_positive(cls, values: list[int]) -> list[int]:
+        if not values or any(value <= 0 for value in values):
+            raise ValueError("response_horizon_grid must contain positive integers")
+        return values
+
+    @field_validator("decay_tau_grid")
+    @classmethod
+    def decay_tau_grid_positive(cls, values: list[float]) -> list[float]:
+        if not values or any(value <= 0 for value in values):
+            raise ValueError("decay_tau_grid must contain positive values")
+        return values
 
 
 class RegimeConfig(ConfigModel):

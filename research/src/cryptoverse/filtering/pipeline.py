@@ -19,6 +19,7 @@ from .bot_model import (
 from .dedup import cluster_duplicates
 from .hard_filter import hard_filter
 from .labelling import prepare_bot_training_data
+from .tuning import tune_hard_filter_thresholds
 
 FILTERED_COLUMNS = [
     "post_id",
@@ -44,11 +45,15 @@ def filter_posts(
     labels: pd.DataFrame,
     *,
     seed: int | None = None,
+    tune_thresholds: bool | None = None,
 ) -> tuple[pd.DataFrame, BotModel, dict[str, Any]]:
     """Run hard filtering, near-duplicate clustering and bot scoring.
 
     The bot model is trained only on the labels passed to this call; Phase 4/5
-    walk-forward folds will call this separately per training window.
+    walk-forward folds call this separately per training window. When
+    ``tune_thresholds`` is true (or omitted and ``filtering.tune_thresholds``
+    is enabled), tau_age/tau_followers/tau_karma are selected on the supplied
+    labels only and the provenance is returned in ``metrics``.
     """
     required = {
         "post_id",
@@ -69,13 +74,44 @@ def filter_posts(
     if raw_posts["post_id"].duplicated().any():
         raise ValueError("raw posts contain duplicate post_id values")
 
+    should_tune = (
+        config.filtering.tune_thresholds if tune_thresholds is None else bool(tune_thresholds)
+    )
+    effective_filtering = config.filtering
+    threshold_tuning: dict[str, Any]
+    if should_tune:
+        threshold_tuning = tune_hard_filter_thresholds(raw_posts, labels, config.filtering)
+        selected = threshold_tuning["selected"]
+        effective_filtering = config.filtering.model_copy(
+            update={
+                "tau_age_days": float(selected["tau_age_days"]),
+                "tau_followers": int(selected["tau_followers"]),
+                "tau_karma": int(selected["tau_karma"]),
+            }
+        )
+    else:
+        threshold_tuning = {
+            "tuned": False,
+            "reason": "threshold tuning disabled for this call",
+            "configured": {
+                "tau_age_days": config.filtering.tau_age_days,
+                "tau_followers": config.filtering.tau_followers,
+                "tau_karma": config.filtering.tau_karma,
+            },
+            "theta": {
+                "value": config.filtering.duplicate_cosine_threshold,
+                "tuned": False,
+                "reason": "no duplicate-pair annotation exists",
+            },
+        }
+
     kappa = hard_filter(
         raw_posts,
-        config.filtering.tau_age_days,
-        config.filtering.tau_followers,
-        config.filtering.tau_karma,
+        effective_filtering.tau_age_days,
+        effective_filtering.tau_followers,
+        effective_filtering.tau_karma,
     )
-    clusters = cluster_duplicates(raw_posts, config.filtering.duplicate_cosine_threshold)
+    clusters = cluster_duplicates(raw_posts, effective_filtering.duplicate_cosine_threshold)
 
     training_data = prepare_bot_training_data(labels, raw_posts)
     if training_data.empty:
@@ -116,6 +152,7 @@ def filter_posts(
         "duplicate_posts": int((clusters["cluster_size"] > 1).sum()),
         "bot_flagged": int((bot_prob >= 0.5).sum()),
     }
+    metrics["threshold_tuning"] = threshold_tuning
     return filtered, bot_model, metrics
 
 

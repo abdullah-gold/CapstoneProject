@@ -17,7 +17,11 @@ from cryptoverse.features.settings_abc import (
 from cryptoverse.filtering.pipeline import raw_posts_frame
 from cryptoverse.regime.regime import RegimeCutoffs, fit_regime, label_regime
 from cryptoverse.schemas import HourlyFeature
-from cryptoverse.sentiment.influencer_signal import estimate_beta, influencer_signal
+from cryptoverse.sentiment.influencer_signal import (
+    estimate_beta,
+    influencer_signal,
+    tune_influencer_hyperparameters,
+)
 from cryptoverse.sentiment.stream_features import (
     engagement_snapshot_diagnostics,
     stream_features,
@@ -446,6 +450,121 @@ def test_influencer_signal_decay_and_causality() -> None:
     assert with_future.tolist() == pytest.approx(signal.tolist())
 
 
+def test_influencer_tuning_uses_validation_slice_only(monkeypatch) -> None:
+    import cryptoverse.sentiment.influencer_signal as module
+
+    train_index = pd.date_range(T0, periods=20, freq="1h", tz="UTC")
+    validation_index = train_index[15:]
+    targets = pd.Series(
+        np.linspace(0.01, 0.05, 20),
+        index=train_index,
+    )
+    poisoned_targets = pd.concat(
+        [
+            targets,
+            pd.Series(
+                [999.0, -999.0],
+                index=pd.date_range(
+                    train_index[-1] + timedelta(hours=1), periods=2, freq="1h"
+                ),
+            ),
+        ]
+    )
+    posts = pd.DataFrame(
+        {
+            "timestamp_utc": [T0],
+            "author_id": ["alice"],
+            "coin": ["BTC"],
+            "source_type": ["influencer"],
+            "s": [1.0],
+        }
+    )
+    prices = pd.DataFrame(
+        {
+            "timestamp_utc": train_index,
+            "close": np.linspace(100.0, 105.0, 20),
+        }
+    )
+    seen_ends: list[pd.Timestamp] = []
+    seen_signal_indexes: list[pd.DatetimeIndex] = []
+
+    def fake_estimate_beta(posts_arg, prices_arg, train_end, h, lam):
+        assert len(posts_arg) == 1 and len(prices_arg) == 20
+        seen_ends.append(pd.Timestamp(train_end))
+        assert lam == 2.0
+        return {"alice": float(h)}
+
+    def fake_signal(posts_arg, beta, tau, index):
+        seen_signal_indexes.append(pd.DatetimeIndex(index))
+        values = np.linspace(1.0, 5.0, len(index))
+        if beta.get("alice") == 4.0 and tau == 2.0:
+            return pd.Series(values, index=index)
+        return pd.Series(-values, index=index)
+
+    monkeypatch.setattr(module, "estimate_beta", fake_estimate_beta)
+    monkeypatch.setattr(module, "influencer_signal", fake_signal)
+    result = tune_influencer_hyperparameters(
+        posts,
+        prices,
+        train_index,
+        targets,
+        validation_fraction=0.25,
+        h_grid=[1, 2, 3, 4],
+        tau_grid=[1.0, 2.0, 6.0],
+        lam=2.0,
+        default_h=3,
+        default_tau=6.0,
+    )
+    assert result["tuned"] is True
+    assert result["selected"] == {
+        "response_horizon_hours": 4,
+        "decay_tau_hours": 2.0,
+    }
+    assert result["changed"] is True
+    assert result["selected_score"] == pytest.approx(1.0)
+    assert result["configured_score"] == pytest.approx(-1.0)
+    assert result["validation"]["fit_end_utc"] == "2025-01-02T02:00:00Z"
+    assert result["validation"]["validation_start_utc"] == "2025-01-02T03:00:00Z"
+    assert result["validation"]["validation_bars"] == 5
+    assert result["validation"]["validation_target_bars"] == 5
+    assert result["validation"]["candidates_evaluated"] == 12
+    assert all(end == train_index[14] for end in seen_ends)
+    assert all(index.equals(validation_index) for index in seen_signal_indexes)
+
+    poisoned = tune_influencer_hyperparameters(
+        posts,
+        prices,
+        train_index,
+        poisoned_targets,
+        validation_fraction=0.25,
+        h_grid=[1, 2, 3, 4],
+        tau_grid=[1.0, 2.0, 6.0],
+        lam=2.0,
+        default_h=3,
+        default_tau=6.0,
+    )
+    assert poisoned == result
+
+    fallback = tune_influencer_hyperparameters(
+        posts,
+        prices,
+        train_index[:2],
+        targets,
+        validation_fraction=0.25,
+        h_grid=[1, 2, 3, 4],
+        tau_grid=[1.0, 2.0, 6.0],
+        lam=2.0,
+        default_h=3,
+        default_tau=6.0,
+    )
+    assert fallback["tuned"] is False
+    assert fallback["selected"] == {
+        "response_horizon_hours": 3,
+        "decay_tau_hours": 6.0,
+    }
+    assert "too small" in fallback["reason"]
+
+
 def test_regime_cutoffs_fit_on_train_only_and_labels_are_causal() -> None:
     returns = np.array([0.001 if index % 2 == 0 else -0.001 for index in range(60)])
     returns[30:] = np.where(np.arange(30) % 2 == 0, 0.05, -0.05)
@@ -549,6 +668,8 @@ def test_no_future_in_features() -> None:
     )
     assert "I_influencer" in table_c.columns
     assert table_c["I_influencer"].notna().any()
+    assert table_c.attrs["influencer_tuning"]["tuned"] is False
+    assert "full-range preview" in table_c.attrs["influencer_tuning"]["reason"]
 
     # Fixed fold with train_end before bar t; future truncation must not alter row t.
     timestamps = pd.DatetimeIndex(market["timestamp_utc"])
@@ -662,6 +783,8 @@ def test_no_future_in_features() -> None:
     )
     row_truncated = truncated[truncated["timestamp_utc"] == t_bar].reset_index(drop=True)
     assert len(row_truncated) == 1
+    assert truncated.attrs["influencer_tuning"] == full.attrs["influencer_tuning"]
+    assert with_future.attrs["influencer_tuning"] == full.attrs["influencer_tuning"]
     pd.testing.assert_frame_equal(
         row_full[feature_columns],
         row_truncated[feature_columns],

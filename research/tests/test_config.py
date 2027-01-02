@@ -28,10 +28,17 @@ def test_shipped_config_loads_with_master_prompt_defaults() -> None:
     assert cfg.filtering.tau_followers == 10
     assert cfg.filtering.tau_karma == 10
     assert cfg.filtering.duplicate_cosine_threshold == 0.85
+    assert cfg.filtering.tune_thresholds is True
+    assert cfg.filtering.tau_age_grid == [1.0, 3.0, 7.0, 14.0, 30.0]
+    assert cfg.filtering.tau_followers_grid == [0, 5, 10, 25, 50, 100, 500]
+    assert cfg.filtering.tau_karma_grid == [0, 5, 10, 25, 50, 100, 500]
     assert cfg.sentiment.shrinkage_k == 1.0
     assert cfg.influencer.response_horizon_hours == 3
     assert cfg.influencer.decay_tau_hours == 6
     assert cfg.influencer.beta_shrinkage_lambda == 5
+    assert cfg.influencer.tune_on_validation is True
+    assert cfg.influencer.response_horizon_grid == [1, 2, 3, 4, 5, 6]
+    assert cfg.influencer.decay_tau_grid == [1.0, 3.0, 6.0, 12.0, 24.0]
     assert cfg.influencer.budget.max_reads_per_day == 0
     assert cfg.influencer.budget.max_total_reads == 0
     assert cfg.regime.vol_window_hours == 24

@@ -134,6 +134,7 @@ class FoldData:
     regime_by_timestamp: dict[pd.Timestamp, str]
     context: pd.DataFrame | None = None
     bot_stats: dict[str, Any] | None = None
+    influencer_tuning: dict[str, Any] | None = None
 
 
 class CachedScoreScorer:
@@ -344,6 +345,7 @@ class ExperimentRunner:
             "selected_bot_model": model.selected,
             "bot_metrics": model.metrics,
             "filter_summary": bot_metrics.get("filter_summary", {}),
+            "threshold_tuning": bot_metrics.get("threshold_tuning", {}),
             "shares": shares,
             "engagement_snapshots": engagement_diagnostics,
             "ablation": variant_config_dict(variant),
@@ -432,6 +434,7 @@ class ExperimentRunner:
                     regime_by_timestamp=regime_by_timestamp,
                     context=context,
                     bot_stats=bot_stats,
+                    influencer_tuning=table.attrs.get("influencer_tuning"),
                 )
             )
         if not table_rows:
@@ -945,6 +948,8 @@ class ExperimentRunner:
             details["interval"] = interval_details
         if fold_data.bot_stats is not None:
             details["bot_stats"] = fold_data.bot_stats
+        if fold_data.influencer_tuning is not None:
+            details["influencer_tuning"] = fold_data.influencer_tuning
         return rows, details, regimes, simulations, shap_frame, interval_frame
 
     def _feature_importance_frame(
@@ -1415,6 +1420,43 @@ def _engagement_limitations(results: Sequence[RunResult]) -> dict[str, Any]:
     }
 
 
+def _dedupe_fold_payloads(
+    results: Sequence[RunResult],
+    extract: Any,
+) -> dict[str, Any]:
+    seen: dict[tuple[str, int], dict[str, Any]] = {}
+    for result in results:
+        for detail in result.details.get("folds", []):
+            payload = extract(detail)
+            if not isinstance(payload, dict) or not payload:
+                continue
+            key = (str(result.coin), int(detail.get("fold", -1)))
+            seen.setdefault(key, payload)
+    folds = [
+        {"coin": coin, "fold": fold, **payload}
+        for (coin, fold), payload in sorted(seen.items())
+    ]
+    return {
+        "evaluated": bool(folds),
+        "n_coin_folds": len(folds),
+        "folds": folds,
+    }
+
+
+def _threshold_tuning_provenance(results: Sequence[RunResult]) -> dict[str, Any]:
+    return _dedupe_fold_payloads(
+        results,
+        lambda detail: (detail.get("bot_stats") or {}).get("threshold_tuning", {}),
+    )
+
+
+def _influencer_tuning_provenance(results: Sequence[RunResult]) -> dict[str, Any]:
+    return _dedupe_fold_payloads(
+        results,
+        lambda detail: detail.get("influencer_tuning", {}),
+    )
+
+
 def write_run_results(
     results: Sequence[RunResult],
     *,
@@ -1502,6 +1544,10 @@ def write_run_results(
         "data_limitations": {
             "engagement_snapshots": _engagement_limitations(results),
             "influencer_stream_enabled": bool(config.sources.influencer.enabled),
+        },
+        "tuning": {
+            "filter_thresholds": _threshold_tuning_provenance(results),
+            "influencer": _influencer_tuning_provenance(results),
         },
         "intervals": {
             "enabled": bool(config.intervals.enabled),

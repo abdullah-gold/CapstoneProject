@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
+from typing import Any
 
 import numpy as np
 import pandas as pd
@@ -121,6 +122,205 @@ def estimate_beta(
         raw_beta = float(np.mean(values))
         betas[author] = float(raw_beta * n / (n + float(lam)))
     return betas
+
+
+def _iso_utc(value: pd.Timestamp) -> str:
+    return pd.Timestamp(value).tz_convert("UTC").isoformat().replace("+00:00", "Z")
+
+
+def _fallback_tuning(
+    *,
+    default_h: int,
+    default_tau: float,
+    h_grid: Sequence[int],
+    tau_grid: Sequence[float],
+    reason: str,
+    validation: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    return {
+        "objective": (
+            "maximize Pearson correlation between validation-slice I_influencer and "
+            "next-hour target_return inside the training fold; beta is fit only on the "
+            "earlier fit slice"
+        ),
+        "tuned": False,
+        "reason": reason,
+        "selected": {
+            "response_horizon_hours": int(default_h),
+            "decay_tau_hours": float(default_tau),
+        },
+        "configured": {
+            "response_horizon_hours": int(default_h),
+            "decay_tau_hours": float(default_tau),
+        },
+        "changed": False,
+        "grids": {
+            "response_horizon_hours": sorted({int(value) for value in h_grid} | {int(default_h)}),
+            "decay_tau_hours": sorted({float(value) for value in tau_grid} | {float(default_tau)}),
+        },
+        "validation": validation or {},
+        "tie_break": (
+            "higher correlation, then values closest to configured starting values, "
+            "then lower grid order"
+        ),
+    }
+
+
+def tune_influencer_hyperparameters(
+    posts: pd.DataFrame,
+    prices: pd.DataFrame,
+    train_index: pd.DatetimeIndex,
+    targets: pd.Series,
+    *,
+    validation_fraction: float,
+    h_grid: Sequence[int],
+    tau_grid: Sequence[float],
+    lam: float,
+    default_h: int,
+    default_tau: float,
+) -> dict[str, Any]:
+    """Tune influencer ``h`` and ``tau`` on a validation slice of training data.
+
+    The chronological training index is split into an earlier fit slice and a
+    trailing validation slice. Beta uses posts whose response windows ended by
+    the fit slice's final bar; validation targets select the best ``(h, tau)``.
+    Test rows or test targets are never passed to this function.
+    """
+    if default_h <= 0 or default_tau <= 0:
+        raise ValueError("default influencer horizon and tau must be positive")
+    h_candidates = sorted({int(value) for value in h_grid} | {int(default_h)})
+    tau_candidates = sorted({float(value) for value in tau_grid} | {float(default_tau)})
+    if any(value <= 0 for value in h_candidates) or any(value <= 0 for value in tau_candidates):
+        raise ValueError("influencer tuning grids must contain positive values")
+    if not 0.0 < float(validation_fraction) < 0.5:
+        raise ValueError("validation_fraction must be between 0 and 0.5")
+
+    index = pd.DatetimeIndex(train_index)
+    if index.tz is None:
+        raise ValueError("train_index must be timezone-aware UTC")
+    index = index.tz_convert("UTC").unique().sort_values()
+    if len(index) < 4:
+        return _fallback_tuning(
+            default_h=default_h,
+            default_tau=default_tau,
+            h_grid=h_candidates,
+            tau_grid=tau_candidates,
+            reason="training fold too small for a chronological validation slice",
+        )
+    n_val = max(1, int(np.floor(len(index) * float(validation_fraction))))
+    n_val = min(n_val, len(index) - 2)
+    fit_index = index[: len(index) - n_val]
+    val_index = index[len(index) - n_val :]
+    fit_end = fit_index[-1]
+
+    target_series = pd.Series(targets).copy()
+    target_series.index = pd.DatetimeIndex(pd.to_datetime(target_series.index, utc=True))
+    target_series = pd.to_numeric(target_series, errors="coerce").astype(float)
+    validation_targets = target_series.reindex(val_index).dropna()
+    validation_targets = validation_targets[np.isfinite(validation_targets.to_numpy())]
+    validation_info: dict[str, Any] = {
+        "fit_start_utc": _iso_utc(index[0]),
+        "fit_end_utc": _iso_utc(fit_end),
+        "validation_start_utc": _iso_utc(val_index[0]),
+        "validation_end_utc": _iso_utc(val_index[-1]),
+        "train_bars": int(len(index)),
+        "fit_bars": int(len(fit_index)),
+        "validation_bars": int(len(val_index)),
+        "validation_target_bars": int(len(validation_targets)),
+        "validation_fraction": float(validation_fraction),
+    }
+    if len(validation_targets) < 2:
+        return _fallback_tuning(
+            default_h=default_h,
+            default_tau=default_tau,
+            h_grid=h_candidates,
+            tau_grid=tau_candidates,
+            reason="insufficient validation target rows",
+            validation=validation_info,
+        )
+
+    targets_array = validation_targets.to_numpy(dtype=float)
+    target_centered = targets_array - float(np.mean(targets_array))
+    target_norm = float(np.sqrt(np.sum(target_centered**2)))
+    best: dict[str, Any] | None = None
+    best_rank: tuple[float, float] | None = None
+    configured_score: float | None = None
+    any_beta = False
+    n_evaluated = 0
+    for tau_h in h_candidates:
+        beta = estimate_beta(posts, prices, fit_end, tau_h, lam)
+        if beta:
+            any_beta = True
+        for tau in tau_candidates:
+            signal = influencer_signal(posts, beta, tau, pd.DatetimeIndex(validation_targets.index))
+            values = signal.to_numpy(dtype=float)
+            if len(values) != len(targets_array) or not np.isfinite(values).all():
+                score = 0.0
+            else:
+                signal_centered = values - float(np.mean(values))
+                signal_norm = float(np.sqrt(np.sum(signal_centered**2)))
+                if target_norm == 0.0 or signal_norm == 0.0:
+                    score = 0.0
+                else:
+                    score = float(np.dot(signal_centered, target_centered) / (signal_norm * target_norm))
+                    if not np.isfinite(score):
+                        score = 0.0
+            n_evaluated += 1
+            if tau_h == int(default_h) and tau == float(default_tau):
+                configured_score = score
+            distance = (
+                abs(tau_h - int(default_h)) / float(int(default_h))
+                + abs(tau - float(default_tau)) / float(default_tau)
+            )
+            rank = (score, -distance)
+            if best_rank is None or rank > best_rank:
+                best_rank = rank
+                best = {
+                    "response_horizon_hours": int(tau_h),
+                    "decay_tau_hours": float(tau),
+                    "score": float(score),
+                }
+    if not any_beta:
+        return _fallback_tuning(
+            default_h=default_h,
+            default_tau=default_tau,
+            h_grid=h_candidates,
+            tau_grid=tau_candidates,
+            reason="no eligible influencer posts for beta estimation in the fit slice",
+            validation=validation_info,
+        )
+    assert best is not None
+    selected = {
+        "response_horizon_hours": best["response_horizon_hours"],
+        "decay_tau_hours": best["decay_tau_hours"],
+    }
+    configured = {
+        "response_horizon_hours": int(default_h),
+        "decay_tau_hours": float(default_tau),
+    }
+    validation_info["candidates_evaluated"] = int(n_evaluated)
+    return {
+        "objective": (
+            "maximize Pearson correlation between validation-slice I_influencer and "
+            "next-hour target_return inside the training fold; beta is fit only on the "
+            "earlier fit slice"
+        ),
+        "tuned": True,
+        "selected": selected,
+        "configured": configured,
+        "changed": selected != configured,
+        "selected_score": best["score"],
+        "configured_score": configured_score,
+        "grids": {
+            "response_horizon_hours": h_candidates,
+            "decay_tau_hours": tau_candidates,
+        },
+        "validation": validation_info,
+        "tie_break": (
+            "higher correlation, then values closest to configured starting values, "
+            "then lower grid order"
+        ),
+    }
 
 
 def influencer_signal(

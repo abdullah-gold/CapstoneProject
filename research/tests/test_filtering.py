@@ -23,8 +23,9 @@ from cryptoverse.filtering.labelling import (
     load_bot_labels,
     prepare_bot_training_data,
 )
-from cryptoverse.filtering.pipeline import raw_posts_frame
-from tests.helpers import T0, make_raw_post
+from cryptoverse.filtering.pipeline import filter_posts, raw_posts_frame
+from cryptoverse.filtering.tuning import tune_hard_filter_thresholds
+from tests.helpers import T0, load_default_config, make_raw_post
 
 
 def test_reddit_filter_uses_age_and_karma_without_follower_field() -> None:
@@ -292,6 +293,110 @@ def test_bot_model_metrics_selection_and_probabilities() -> None:
 
     with pytest.raises(ValueError, match="both bot and non-bot"):
         fit_bot_model(labelled.assign(label=1), list(BOT_FEATURE_COLUMNS))
+
+
+def test_tune_hard_filter_thresholds_from_labelled_sample() -> None:
+    # Clearly synthetic fixture: configured thresholds make false positives, so
+    # tuning should select the labelled optimum and leave theta untouched.
+    posts = raw_posts_frame(
+        [
+            make_raw_post(
+                "x-bot",
+                source_type="influencer",
+                platform="x",
+                account_created_utc=T0 - timedelta(days=1),
+                followers=25,
+            ),
+            make_raw_post(
+                "x-human",
+                source_type="influencer",
+                platform="x",
+                account_created_utc=T0 - timedelta(days=2),
+                followers=50,
+            ),
+            make_raw_post(
+                "r-bot",
+                source_type="crowd",
+                platform="reddit",
+                account_created_utc=T0 - timedelta(days=1),
+                karma=30,
+            ),
+            make_raw_post(
+                "r-human",
+                source_type="crowd",
+                platform="reddit",
+                account_created_utc=T0 - timedelta(days=2),
+                karma=45,
+            ),
+            make_raw_post(
+                "news-human",
+                source_type="news",
+                platform="rss",
+                account_created_utc=T0 - timedelta(hours=1),
+                author_id="feed-a",
+            ),
+        ]
+    )
+    labels = pd.DataFrame(
+        {
+            "post_id": ["x-bot", "x-human", "r-bot", "r-human", "news-human"],
+            "label": [1, 0, 1, 0, 0],
+        }
+    )
+    config = load_default_config()
+    filtering = config.filtering.model_copy(
+        update={
+            "tau_age_days": 7.0,
+            "tau_followers": 100,
+            "tau_karma": 60,
+            "tau_age_grid": [3.0, 7.0],
+            "tau_followers_grid": [20, 40, 80],
+            "tau_karma_grid": [20, 40],
+        }
+    )
+    result = tune_hard_filter_thresholds(posts, labels, filtering)
+    assert result["tuned"] is True
+    assert result["selected"] == {
+        "tau_age_days": 7.0,
+        "tau_followers": 40,
+        "tau_karma": 40,
+    }
+    assert result["configured"] == {
+        "tau_age_days": 7.0,
+        "tau_followers": 100,
+        "tau_karma": 60,
+    }
+    assert result["changed"] is True
+    assert result["metrics"]["f1"] == pytest.approx(1.0)
+    assert result["configured_metrics"]["f1"] < 1.0
+    assert result["theta"] == {
+        "value": 0.85,
+        "tuned": False,
+        "reason": (
+            "no duplicate-pair annotation exists; bot labels cannot identify "
+            "which posts are near-duplicates, so theta stays at the configured value"
+        ),
+    }
+    assert tune_hard_filter_thresholds(posts, labels, filtering) == result
+
+    with pytest.raises(ValueError, match="both bot and non-bot"):
+        tune_hard_filter_thresholds(
+            posts,
+            labels.assign(label=[1, 1, 1, 1, 1]),
+            filtering,
+        )
+
+    tuned_config = config.model_copy(update={"filtering": filtering})
+    filtered, _, metrics = filter_posts(posts, tuned_config, labels)
+    assert metrics["threshold_tuning"]["selected"] == result["selected"]
+    # x-bot and r-bot are hard-filtered; the two human accounts and news stay.
+    assert dict(zip(filtered["post_id"], filtered["kappa"], strict=True)) == {
+        "x-bot": 0,
+        "x-human": 1,
+        "r-bot": 0,
+        "r-human": 1,
+        "news-human": 1,
+    }
 
 
 def test_write_bot_metrics_sanitizes_non_finite_values(tmp_path: Path) -> None:

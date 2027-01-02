@@ -3,7 +3,7 @@ UV ?= uv
 CONFIG ?= config/config.yaml
 ARGS ?=
 
-.PHONY: setup test lint format ingest export-labels filter sentiment features train eval report api clean
+.PHONY: setup test lint format ingest export-labels tune-thresholds filter sentiment features train eval report api clean
 
 setup:
 	$(UV) sync --extra dev --extra ml --extra dl --extra api
@@ -17,7 +17,7 @@ lint:
 format:
 	$(PYTHON) -m ruff format src tests
 
-ingest export-labels filter sentiment features train eval report:
+ingest export-labels tune-thresholds filter sentiment features train eval report:
 	$(PYTHON) -m cryptoverse.cli $@ --config $(CONFIG) $(ARGS)
 
 api:

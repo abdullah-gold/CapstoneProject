@@ -47,6 +47,7 @@ from .features.market_features import (
 from .filtering.bot_model import write_bot_metrics
 from .filtering.labelling import export_bot_label_sample, load_bot_labels
 from .filtering.pipeline import filter_posts, raw_posts_frame, write_filtered_posts
+from .filtering.tuning import tune_hard_filter_thresholds, write_filter_tuning
 from .ingest.binance import binance_symbol, ingest_binance
 from .ingest.influencers import XCredentialsError, ingest_influencers
 from .ingest.news import ingest_news
@@ -60,6 +61,7 @@ from .utils.time import floor_to_hour, parse_iso_utc, utc_now
 STAGES = (
     "ingest",
     "export-labels",
+    "tune-thresholds",
     "filter",
     "sentiment",
     "features",
@@ -254,6 +256,24 @@ def _run_export_labels(config: AppConfig, base_dir: Path, args: argparse.Namespa
     return 0
 
 
+def _run_tune_thresholds(config: AppConfig, base_dir: Path, args: argparse.Namespace) -> int:
+    posts = read_raw_posts(base_dir / config.data.raw_dir)
+    if not posts:
+        raise RuntimeError("no raw posts found; run the ingest stage first")
+    raw_frame = raw_posts_frame(posts)
+    labels_path = _resolve_path(base_dir, args.labels, f"{config.data.labels_dir}/{BOT_LABELS_FILENAME}")
+    labels = load_bot_labels(labels_path)
+    result = tune_hard_filter_thresholds(raw_frame, labels, config.filtering)
+    output = base_dir / config.data.results_dir / "filter_tuning.json"
+    write_filter_tuning(result, output)
+    print(f"selected thresholds: {result['selected']}")
+    print(f"configured thresholds: {result['configured']}")
+    print(f"selected metrics: {result['metrics']}")
+    print(f"theta kept unchanged at {result['theta']['value']}: {result['theta']['reason']}")
+    print(f"wrote {output}")
+    return 0
+
+
 def _run_filter(config: AppConfig, base_dir: Path, args: argparse.Namespace) -> int:
     posts = read_raw_posts(base_dir / config.data.raw_dir)
     if not posts:
@@ -276,6 +296,9 @@ def _run_filter(config: AppConfig, base_dir: Path, args: argparse.Namespace) -> 
     print(f"bot metrics: logistic={model.metrics['logistic_regression']}")
     print(f"bot metrics: random_forest={model.metrics['random_forest']}")
     print(f"filter summary: {metrics['filter_summary']}")
+    tuning = metrics.get("threshold_tuning", {})
+    if tuning.get("tuned"):
+        print(f"tuned thresholds: {tuning['selected']} (configured {tuning['configured']})")
     return 0
 
 
@@ -543,6 +566,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _run_ingest(config, base_dir, args)
     if args.stage == "export-labels":
         return _run_export_labels(config, base_dir, args)
+    if args.stage == "tune-thresholds":
+        return _run_tune_thresholds(config, base_dir, args)
     if args.stage == "filter":
         return _run_filter(config, base_dir, args)
     if args.stage == "sentiment":
