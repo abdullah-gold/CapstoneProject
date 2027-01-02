@@ -23,6 +23,9 @@ class ProjectConfig(ConfigModel):
 
 class DataConfig(ConfigModel):
     coins: list[str] = Field(min_length=1)
+    # Delisted assets are recorded explicitly instead of being dropped from the
+    # universe, to avoid survivorship bias (master prompt section 19).
+    delisted_coins: list[str] = Field(default_factory=list)
     frequency: Literal["1h", "4h"] = "1h"
     history_months: PositiveInt = 12
     timezone: Literal["UTC"] = "UTC"
@@ -37,6 +40,15 @@ class DataConfig(ConfigModel):
     def coins_are_uppercase(cls, coins: list[str]) -> list[str]:
         if any(coin != coin.upper() for coin in coins):
             raise ValueError("coin symbols must be uppercase (for example BTC)")
+        return coins
+
+    @field_validator("delisted_coins")
+    @classmethod
+    def delisted_coins_are_unique_uppercase(cls, coins: list[str]) -> list[str]:
+        if any(coin != coin.upper() for coin in coins):
+            raise ValueError("delisted coin symbols must be uppercase (for example LUNA)")
+        if len(set(coins)) != len(coins):
+            raise ValueError("delisted_coins must not contain duplicates")
         return coins
 
 

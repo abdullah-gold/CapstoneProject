@@ -33,6 +33,7 @@ from ..models.dl import NEURAL_MODELS, build_sequence_windows, fit_predict_neura
 from ..models.ml import fit_predict_xgboost, fit_svr_model, predict_svr, split_train_validation
 from ..schemas import Prediction
 from ..sentiment.pipeline import score_posts
+from ..sentiment.stream_features import engagement_snapshot_diagnostics
 from ..utils.logging import new_run_id
 from ..utils.seeds import set_seed
 from ..utils.time import format_utc, utc_now
@@ -292,6 +293,8 @@ class ExperimentRunner:
         fold: Fold,
         seed: int,
         variant: str | None = None,
+        *,
+        coin: str | None = None,
     ) -> tuple[pd.DataFrame, dict[str, Any]]:
         if self.sentiment_reason is not None or self.labels is None or self.stored_scored is None:
             raise RuntimeError(self.sentiment_reason or "sentiment inputs unavailable")
@@ -332,12 +335,17 @@ class ExperimentRunner:
             }
         else:
             shares = {}
+        diagnostic_frame = merged
+        if coin is not None and "coin" in merged.columns:
+            diagnostic_frame = merged[merged["coin"].astype(str) == str(coin)]
+        engagement_diagnostics = engagement_snapshot_diagnostics(diagnostic_frame)
         merged = apply_post_ablation(merged, variant)
         stats = {
             "selected_bot_model": model.selected,
             "bot_metrics": model.metrics,
             "filter_summary": bot_metrics.get("filter_summary", {}),
             "shares": shares,
+            "engagement_snapshots": engagement_diagnostics,
             "ablation": variant_config_dict(variant),
         }
         return merged, stats
@@ -379,7 +387,7 @@ class ExperimentRunner:
         feature_config = self._variant_config(variant)
         for fold in folds:
             posts, bot_stats = (
-                self._fold_posts(fold, seed, variant)
+                self._fold_posts(fold, seed, variant, coin=coin)
                 if need_sentiment
                 else (_empty_posts_frame(), None)
             )
@@ -1362,6 +1370,51 @@ def aggregate_metrics(metric_frame: pd.DataFrame) -> pd.DataFrame:
     return aggregate.reset_index(drop=True)
 
 
+def _engagement_limitations(results: Sequence[RunResult]) -> dict[str, Any]:
+    """Aggregate unique per-coin/fold engagement fallback diagnostics."""
+    seen: dict[tuple[str, int], dict[str, Any]] = {}
+    for result in results:
+        for detail in result.details.get("folds", []):
+            stats = detail.get("bot_stats")
+            if not isinstance(stats, dict):
+                continue
+            diagnostics = stats.get("engagement_snapshots")
+            if not isinstance(diagnostics, dict):
+                continue
+            key = (str(result.coin), int(detail.get("fold", -1)))
+            seen.setdefault(key, diagnostics)
+    rule = (
+        "engagement_factor=1 when the engagement snapshot is missing or "
+        "collected after the bar close (prediction time)"
+    )
+    if not seen:
+        return {
+            "rule": rule,
+            "evaluated": False,
+            "n_coin_folds": 0,
+            "total_post_rows_checked": 0,
+            "fallback_to_one_total": 0,
+            "fallback_share": 0.0,
+            "folds": [],
+        }
+    folds: list[dict[str, Any]] = []
+    total_posts = 0
+    total_fallback = 0
+    for (coin, fold), diagnostics in sorted(seen.items()):
+        folds.append({"coin": coin, "fold": fold, **diagnostics})
+        total_posts += int(diagnostics.get("n_posts", 0))
+        total_fallback += int(diagnostics.get("fallback_to_one", 0))
+    return {
+        "rule": rule,
+        "evaluated": True,
+        "n_coin_folds": len(folds),
+        "total_post_rows_checked": total_posts,
+        "fallback_to_one_total": total_fallback,
+        "fallback_share": float(total_fallback / total_posts) if total_posts else 0.0,
+        "folds": folds,
+    }
+
+
 def write_run_results(
     results: Sequence[RunResult],
     *,
@@ -1438,6 +1491,18 @@ def write_run_results(
         "settings": list(settings),
         "coins": list(coins),
         "config_snapshot": config.model_dump(mode="json"),
+        "asset_universe": {
+            "coins": list(coins),
+            "delisted_coins": list(config.data.delisted_coins),
+            "note": (
+                "Delisted assets are recorded here instead of being dropped to avoid "
+                "survivorship bias; the shipped list is empty until supplied by the team."
+            ),
+        },
+        "data_limitations": {
+            "engagement_snapshots": _engagement_limitations(results),
+            "influencer_stream_enabled": bool(config.sources.influencer.enabled),
+        },
         "intervals": {
             "enabled": bool(config.intervals.enabled),
             "method": "split_conformal_abs_residual" if config.intervals.enabled else None,

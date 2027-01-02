@@ -13,6 +13,7 @@ influencers_file: config/demo_influencers.yaml
 
 data:
   coins: [BTC, ETH, SOL]
+  delisted_coins: [] # DEMO has no synthetic delisted assets
   frequency: 1h # hourly bars; 4h is optional
   history_months: 12
   timezone: UTC

@@ -10,6 +10,7 @@ engagement factor 1.
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from typing import Any
 
 import numpy as np
 import pandas as pd
@@ -66,6 +67,70 @@ def _snapshot_times(frame: pd.DataFrame) -> pd.Series:
     if values.isna().all():
         return pd.Series(pd.NaT, index=frame.index, dtype="datetime64[ns, UTC]")
     return _parse_utc(values, _ENGAGEMENT_SNAPSHOT_COLUMN)
+
+
+def engagement_snapshot_diagnostics(posts: pd.DataFrame) -> dict[str, Any]:
+    """Summarize posts whose engagement snapshot falls back to factor 1.
+
+    Bar ``t`` covers ``[t, t + 1h)``. A post's snapshot is usable only when its
+    collection time is at or before the close of the bar containing the post.
+    Missing snapshots (for example RSS news, or social posts without a stored
+    snapshot) and snapshots collected after prediction time both fall back to
+    engagement factor 1. This summary is recorded in run metadata so the
+    section 15 limitation stays visible with every run.
+    """
+    total = int(len(posts))
+    if total == 0:
+        return {
+            "rule": (
+                "engagement_factor=1 when the engagement snapshot is missing or "
+                "collected after the bar close (prediction time)"
+            ),
+            "n_posts": 0,
+            "snapshot_usable": 0,
+            "snapshot_missing": 0,
+            "snapshot_after_bar_close": 0,
+            "fallback_to_one": 0,
+            "fallback_share": 0.0,
+            "by_source": {},
+        }
+    if "timestamp_utc" not in posts.columns:
+        raise ValueError("posts are missing column: timestamp_utc")
+    timestamps = _parse_utc(posts["timestamp_utc"], "timestamp_utc")
+    bar_close = timestamps.dt.floor("h") + pd.Timedelta(hours=1)
+    snapshots = _snapshot_times(posts)
+    has_snapshot = snapshots.notna()
+    usable = has_snapshot & (snapshots <= bar_close)
+    after_bar_close = has_snapshot & (snapshots > bar_close)
+    missing = ~has_snapshot
+    fallback = ~usable
+
+    by_source: dict[str, dict[str, Any]] = {}
+    if "source_type" in posts.columns:
+        source_values = posts["source_type"].astype(str).str.lower()
+        for source in sorted(source_values.unique()):
+            mask = source_values == source
+            count = int(mask.sum())
+            fallback_count = int(fallback[mask].sum())
+            by_source[str(source)] = {
+                "n_posts": count,
+                "fallback_to_one": fallback_count,
+                "fallback_share": float(fallback_count / count) if count else 0.0,
+            }
+
+    return {
+        "rule": (
+            "engagement_factor=1 when the engagement snapshot is missing or "
+            "collected after the bar close (prediction time)"
+        ),
+        "n_posts": total,
+        "snapshot_usable": int(usable.sum()),
+        "snapshot_missing": int(missing.sum()),
+        "snapshot_after_bar_close": int(after_bar_close.sum()),
+        "fallback_to_one": int(fallback.sum()),
+        "fallback_share": float(fallback.sum() / total),
+        "by_source": by_source,
+    }
 
 
 def _has_weight_components(frame: pd.DataFrame) -> bool:

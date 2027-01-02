@@ -12,6 +12,9 @@ influencers_file: config/influencers.yaml
 
 data:
   coins: [BTC, ETH, SOL]
+  # Record delisted assets here instead of dropping them (survivorship bias).
+  # None are supplied by the team yet, so the shipped list stays empty.
+  delisted_coins: []
   frequency: 1h # hourly bars; 4h is optional
   history_months: 12
   timezone: UTC

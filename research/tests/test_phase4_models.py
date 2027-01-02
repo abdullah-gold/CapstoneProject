@@ -259,6 +259,8 @@ def _write_synthetic_environment(tmp_path: Path, *, hours: int = 132) -> Path:
 
     config_data = yaml.safe_load(CONFIG_PATH.read_text(encoding="utf-8"))
     config_data["data"]["coins"] = ["BTC"]
+    # Synthetic fixture only: verifies delisted assets are recorded, not dropped.
+    config_data["data"]["delisted_coins"] = ["TESTDELIST"]
     config_data["sources"]["influencer"]["enabled"] = False
     config_data["walk_forward"] = {
         "train_min_share": 0.5,
@@ -410,6 +412,14 @@ def test_end_to_end_synthetic_xgboost_abc(tmp_path: Path) -> None:
     assert len(predictions) > 0
     assert metadata["seed"] == 9
     assert metadata["skipped"] == []
+    assert metadata["asset_universe"]["coins"] == ["BTC"]
+    assert metadata["asset_universe"]["delisted_coins"] == ["TESTDELIST"]
+    engagement = metadata["data_limitations"]["engagement_snapshots"]
+    assert engagement["evaluated"] is True
+    assert engagement["n_coin_folds"] > 0
+    assert engagement["total_post_rows_checked"] > 0
+    assert engagement["fallback_to_one_total"] > 0
+    assert "engagement_factor=1" in engagement["rule"]
     assert set(metric_frame["segment"]) == {"overall", *REGIME_SEGMENTS}
     assert set(metric_frame["setting"]) == {"A", "B", "C"}
     for row in predictions.to_dict("records"):

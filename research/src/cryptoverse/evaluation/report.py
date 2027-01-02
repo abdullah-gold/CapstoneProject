@@ -351,6 +351,42 @@ def run_report(run_dir: Path) -> Path:
         )
     else:
         lines.append("No combinations were skipped.")
+    asset_universe = metadata.get("asset_universe", {})
+    delisted_coins = asset_universe.get("delisted_coins")
+    if delisted_coins is None:
+        delisted_coins = config_snapshot.get("data", {}).get("delisted_coins", [])
+    data_limitations = metadata.get("data_limitations", {})
+    engagement_limitations = data_limitations.get("engagement_snapshots", {})
+    delisted_display = ", ".join(delisted_coins) if delisted_coins else "none supplied"
+    influencer_enabled = data_limitations.get(
+        "influencer_stream_enabled",
+        config_snapshot.get("sources", {}).get("influencer", {}).get("enabled", False),
+    )
+    influencer_note = (
+        "enabled"
+        if influencer_enabled
+        else "disabled; CredSent drops the I_influencer feature for this run"
+    )
+    lines.extend(
+        [
+            "",
+            "## Data limitations and asset universe",
+            "",
+            f"- Delisted assets recorded (not dropped): `{delisted_display}`",
+            f"- Influencer stream: {influencer_note}",
+        ]
+    )
+    if engagement_limitations.get("evaluated"):
+        lines.extend(
+            [
+                f"- Engagement snapshot limitation: {engagement_limitations.get('rule', 'factor 1 fallback')}",
+                f"- Post rows checked across coin/folds: `{engagement_limitations.get('total_post_rows_checked', 0)}`; "
+                f"fallback-to-1 rows: `{engagement_limitations.get('fallback_to_one_total', 0)}` "
+                f"(share `{_fmt(engagement_limitations.get('fallback_share', 0.0), 4)}`)",
+            ]
+        )
+    else:
+        lines.append("- Engagement snapshot limitation: no settings B/C post rows were evaluated in this run.")
     lines.extend(["", "## Forecast metrics (mean ± std over seeds)", ""])
     overall = _metric_table(aggregate, "overall")
     lines.extend(["### Overall", "", _markdown_table(overall), ""])
@@ -574,6 +610,8 @@ def run_report(run_dir: Path) -> Path:
         "has_feature_importance": bool(not feature_importance_summary.empty),
         "has_bot_diagnostics": bool(not bot_summary.empty),
         "has_intervals": bool(not interval_summary.empty),
+        "delisted_coins": list(delisted_coins),
+        "engagement_snapshot_limitation": engagement_limitations or None,
         "artifacts": [
             name
             for name in (

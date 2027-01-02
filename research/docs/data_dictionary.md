@@ -55,8 +55,11 @@ instead of inventing a target. `target_direction` is null whenever
   if the snapshot has zero engagement this factor (and therefore `w`) is 0.
 - When no snapshot exists (RSS news, whose `engagement_collected_at_utc` is
   null), `engagement_factor = 1`, equivalent to the master-prompt note. If only
-  a later snapshot exists relative to the prediction time, Phase 3 must fall
-  back to `1` and record the limitation in run metadata.
+  a later snapshot exists relative to the prediction time, Phase 3 falls back
+  to `1`. Each fold records counts under
+  `bot_stats.engagement_snapshots`, and `run_metadata.json` aggregates them
+  under `data_limitations.engagement_snapshots`; the report renders the same
+  limitation.
 
 ## Bot model features
 

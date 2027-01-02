@@ -18,7 +18,10 @@ from cryptoverse.filtering.pipeline import raw_posts_frame
 from cryptoverse.regime.regime import RegimeCutoffs, fit_regime, label_regime
 from cryptoverse.schemas import HourlyFeature
 from cryptoverse.sentiment.influencer_signal import estimate_beta, influencer_signal
-from cryptoverse.sentiment.stream_features import stream_features
+from cryptoverse.sentiment.stream_features import (
+    engagement_snapshot_diagnostics,
+    stream_features,
+)
 from tests.helpers import T0, load_default_config, make_raw_post
 
 
@@ -188,6 +191,40 @@ def test_S_shrinks_to_zero_without_posts() -> None:
     assert hour2["S"] == pytest.approx(-1.0 / (1.0 + 1.0))
     assert hour2["S_plain"] == pytest.approx(-1.0)
     assert hour2["dS"] == pytest.approx(-1.0 / 2.0 - 0.0)
+
+
+def test_engagement_snapshot_diagnostics_records_fallbacks() -> None:
+    posts = pd.DataFrame(
+        {
+            "post_id": ["news", "crowd-ok", "crowd-late", "x-missing"],
+            "timestamp_utc": [T0 + timedelta(minutes=10)] * 4,
+            "source_type": ["news", "crowd", "crowd", "influencer"],
+            "engagement_collected_at_utc": [
+                None,
+                T0 + timedelta(minutes=30),
+                T0 + timedelta(hours=2),
+                None,
+            ],
+        }
+    )
+    diagnostics = engagement_snapshot_diagnostics(posts)
+    assert diagnostics["n_posts"] == 4
+    assert diagnostics["snapshot_usable"] == 1
+    assert diagnostics["snapshot_missing"] == 2
+    assert diagnostics["snapshot_after_bar_close"] == 1
+    assert diagnostics["fallback_to_one"] == 3
+    assert diagnostics["fallback_share"] == pytest.approx(0.75)
+    assert diagnostics["by_source"]["news"] == {
+        "n_posts": 1,
+        "fallback_to_one": 1,
+        "fallback_share": 1.0,
+    }
+    assert diagnostics["by_source"]["crowd"]["fallback_to_one"] == 1
+    assert diagnostics["by_source"]["crowd"]["fallback_share"] == pytest.approx(0.5)
+    assert diagnostics["by_source"]["influencer"]["fallback_to_one"] == 1
+    empty = engagement_snapshot_diagnostics(posts.iloc[0:0])
+    assert empty["n_posts"] == 0
+    assert empty["fallback_share"] == 0.0
 
 
 def test_A_counts_distinct_clusters_after_dedup() -> None:

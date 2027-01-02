@@ -17,6 +17,7 @@ def test_shipped_config_loads_with_master_prompt_defaults() -> None:
     assert cfg.project.name == "cryptoverse"
     assert cfg.project.language == "en"
     assert cfg.data.coins == ["BTC", "ETH", "SOL"]
+    assert cfg.data.delisted_coins == []
     assert cfg.data.frequency == "1h"
     assert cfg.data.history_months == 12
     assert cfg.sources.binance.enabled is True
@@ -87,6 +88,20 @@ def test_config_rejects_lowercase_coin_and_invalid_frequency(tmp_path: Path) -> 
 
     with pytest.raises(ValidationError):
         load_config(path)
+
+
+def test_config_validates_delisted_coins(tmp_path: Path) -> None:
+    data = yaml.safe_load((ROOT / "config/config.yaml").read_text(encoding="utf-8"))
+    data["data"]["delisted_coins"] = ["TESTDELIST"]
+    path = tmp_path / "config.yaml"
+    path.write_text(yaml.safe_dump(data), encoding="utf-8")
+    assert load_config(path).data.delisted_coins == ["TESTDELIST"]
+
+    for bad in (["testdelist"], ["DUP", "DUP"]):
+        data["data"]["delisted_coins"] = bad
+        path.write_text(yaml.safe_dump(data), encoding="utf-8")
+        with pytest.raises(ValidationError):
+            load_config(path)
 
 
 def test_config_rejects_non_spot_binance_market_and_lowercase_quote(tmp_path: Path) -> None:

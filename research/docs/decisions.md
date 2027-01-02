@@ -669,6 +669,31 @@ Date: 2027-01-01 (Phase 0, updated for Phases 1-6)
     results/backtest endpoints return demo data flagged synthetic. These are
     pipeline smoke checks only and never research evidence.
 
+## Engagement limitation and delisted-asset recording
+
+- **Engagement fallback metadata.** Section 15 requires items without a
+  usable engagement snapshot to use engagement factor `1` and to record the
+  limitation in run metadata. Every fold now computes
+  `engagement_snapshot_diagnostics` over its scored posts and stores the
+  summary under each fold's `bot_stats.engagement_snapshots`
+  (`snapshot_usable`, `snapshot_missing`, `snapshot_after_bar_close`,
+  `fallback_to_one`, `fallback_share`, and per-source counts). A snapshot is
+  usable only when `engagement_collected_at_utc <= bar_close` where
+  `bar_close = floor(timestamp_utc, 1h) + 1h`; missing snapshots and snapshots
+  collected after prediction time both trigger the factor-1 fallback.
+  `run_metadata.json` aggregates unique per-coin/fold diagnostics under
+  `data_limitations.engagement_snapshots` and `report.md` / `report.json`
+  surface the same limitation. When only setting A runs, the section records
+  `evaluated: false` because no post rows entered the features.
+- **Delisted assets.** `data.delisted_coins` is a validated (uppercase,
+  unique) configuration list, empty in the shipped real and demo configs
+  because the team has not supplied delisted symbols. It is preserved in the
+  config snapshot, recorded under `asset_universe.delisted_coins` in
+  `run_metadata.json`, and shown in the report instead of silently dropping
+  delisted assets. Evaluation still runs only the configured `data.coins`;
+  this field records the universe decision for survivorship-bias transparency.
+  Tests cover config validation, metadata recording, and report rendering.
+
 ## Things not claimed
 
 No research findings are claimed. Real bot labels, real FinBERT sentiment
